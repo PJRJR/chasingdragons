@@ -10,6 +10,9 @@ const POINT_COUNT = 20;
 // how much of the remaining distance the head covers each frame (0 to 1)
 const HEAD_EASE = 0.1;
 
+// the dragon's length as a fraction of the window width
+const LENGTH_OF_WINDOW = 1 / 3;
+
 async function init() {
   const app = new Application();
 
@@ -30,7 +33,8 @@ async function init() {
   // load the sample snake picture before building the rope
   const texture = await Assets.load('/assets/images/chasingdragons-body-test.png');
 
-  // spread the points so the whole picture fits along the rope without stretching
+  // spread the points so the whole picture fits along the rope without stretching.
+  // these are picture pixels; the rope's scale (below) turns them into screen size
   const spacing = texture.width / POINT_COUNT;
 
   // start every point in a straight line, one spacing apart
@@ -43,6 +47,15 @@ async function init() {
   const rope = new MeshRope({ texture, points });
   app.stage.addChild(rope);
 
+  // shrink the rope evenly so its length is a third of the window
+  // and its thickness shrinks by the same amount (keeps the picture's shape)
+  rope.scale.set(getDragonScale(texture));
+
+  // when the window changes size, resize the dragon to match
+  window.addEventListener('resize', () => {
+    rope.scale.set(getDragonScale(texture));
+  });
+
   // remember where the mouse is, starting in the middle of the screen
   const mouse = { x: app.screen.width / 2, y: app.screen.height / 2 };
   window.addEventListener('pointermove', (event) => {
@@ -51,9 +64,20 @@ async function init() {
   });
 
   app.ticker.add(() => {
-    moveHeadTowardMouse(points[0], mouse);
+    // the points live inside the scaled rope, so convert the mouse into rope units
+    const target = {
+      x: mouse.x / rope.scale.x,
+      y: mouse.y / rope.scale.y,
+    };
+    moveHeadTowardMouse(points[0], target);
     pullBodyBehindHead(points, spacing);
   });
+}
+
+// how much to shrink the picture so its length matches the target length on screen
+function getDragonScale(texture) {
+  const targetLength = window.innerWidth * LENGTH_OF_WINDOW;
+  return targetLength / texture.width;
 }
 
 // the head moves a fraction of the way to the mouse, so it slows as it gets close
