@@ -28,7 +28,7 @@ async function init() {
   console.log('Howler loaded, Howl is a function:', typeof Howl === 'function');
 
   // load the sample snake picture before building the rope
-  const texture = await Assets.load('/assets/images/pixi-snake-sample.png');
+  const texture = await Assets.load('/assets/images/chasingdragons-body-test.png');
 
   // spread the points so the whole picture fits along the rope without stretching
   const spacing = texture.width / POINT_COUNT;
