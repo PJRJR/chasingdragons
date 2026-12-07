@@ -7,3 +7,9 @@ body {
   background: #000;
   overflow: hidden; /* no scrollbars */
 }
+
+/* hide the system cursor; the butterfly net is the cursor */
+body,
+canvas {
+  cursor: none;
+}

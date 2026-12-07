@@ -1,5 +1,5 @@
 import './style.css';
-import { Application, Assets, Graphics, MeshRope, Point, VERSION } from 'pixi.js';
+import { Application, Assets, Graphics, MeshRope, Point, Sprite, VERSION } from 'pixi.js';
 import gsap from 'gsap';
 import Matter from 'matter-js';
 import { Howl } from 'howler';
@@ -24,6 +24,18 @@ const FLOOR_COLOR = 0x555555;
 const CIRCLE_RADIUS = 30;
 const CIRCLE_COLOR = 0xffcc00;
 const DOT_COLOR = 0x222222;
+
+// the tip of the net's handle, measured in pixels on the net picture (700 x 850).
+// it is the lowest opaque pixel of the PNG. the handle is angled, so this is
+// near the bottom left corner, not the bottom middle
+const NET_PIVOT_X = 52;
+const NET_PIVOT_Y = 830;
+
+// the net's height as a share of the window height
+const NET_HEIGHT_SHARE = 0.25;
+
+// how long the net takes to catch up with the mouse, in seconds
+const NET_FOLLOW_SECONDS = 0.08;
 
 // one falling circle: a Matter body does the physics, a Pixi shape does the drawing
 class FallingCircle {
@@ -135,6 +147,37 @@ async function init() {
   // remove this once real scales are added
   window.addEventListener('click', (event) => {
     fallingCircles.push(new FallingCircle(event.clientX, 0, CIRCLE_RADIUS, engine, app.stage));
+  });
+
+  // load the net picture and make a sprite from it
+  const netTexture = await Assets.load('/assets/images/chasingdragons-net.png');
+  const net = new Sprite(netTexture);
+
+  // anchor is a fraction of the picture (0 to 1), so divide the pixel position by the picture size.
+  // now the sprite's x and y mean the tip of the handle.
+  // this point is what the net will swing around later
+  net.anchor.set(NET_PIVOT_X / netTexture.width, NET_PIVOT_Y / netTexture.height);
+
+  // shrink the net evenly so its height is a quarter of the window (keeps its proportions)
+  const netScale = (app.screen.height * NET_HEIGHT_SHARE) / netTexture.height;
+  net.scale.set(netScale);
+
+  // start where the mouse starts, in the middle of the screen
+  net.x = mouse.x;
+  net.y = mouse.y;
+
+  // added last so it draws on top of everything else
+  app.stage.addChild(net);
+
+  // quickTo makes a function that glides one property to a new value.
+  // one for x and one for y, both short so the net feels smooth but not slow
+  const moveNetX = gsap.quickTo(net, 'x', { duration: NET_FOLLOW_SECONDS });
+  const moveNetY = gsap.quickTo(net, 'y', { duration: NET_FOLLOW_SECONDS });
+
+  // the net follows the mouse
+  window.addEventListener('pointermove', (event) => {
+    moveNetX(event.clientX);
+    moveNetY(event.clientY);
   });
 
   app.ticker.add(() => {
