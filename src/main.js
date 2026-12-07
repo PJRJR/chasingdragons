@@ -1,8 +1,13 @@
 import './style.css';
-import { Application, Assets, MeshRope, Point, VERSION } from 'pixi.js';
+import { Application, Assets, Graphics, MeshRope, Point, VERSION } from 'pixi.js';
 import gsap from 'gsap';
 import Matter from 'matter-js';
 import { Howl } from 'howler';
+
+// short names for the Matter.js parts we use
+const Engine = Matter.Engine;
+const Bodies = Matter.Bodies;
+const Composite = Matter.Composite;
 
 // how many joints the bendable body has
 const POINT_COUNT = 20;
@@ -12,6 +17,41 @@ const HEAD_EASE = 0.1;
 
 // the dragon's length as a fraction of the window width
 const LENGTH_OF_WINDOW = 1 / 3;
+
+// size and colors of the physics test shapes
+const FLOOR_THICKNESS = 20;
+const FLOOR_COLOR = 0x555555;
+const CIRCLE_RADIUS = 30;
+const CIRCLE_COLOR = 0xffcc00;
+const DOT_COLOR = 0x222222;
+
+// one falling circle: a Matter body does the physics, a Pixi shape does the drawing
+class FallingCircle {
+  constructor(x, y, radius, engine, stage) {
+    // the physics body; restitution is bounciness (0 = no bounce, 1 = full bounce)
+    this.body = Bodies.circle(x, y, radius, { restitution: 0.6 });
+    Composite.add(engine.world, this.body);
+
+    // the picture: a circle drawn around (0, 0) so it spins around its own center,
+    // plus a small dark dot near the edge so we can see it rotate
+    this.shape = new Graphics()
+      .circle(0, 0, radius)
+      .fill(CIRCLE_COLOR)
+      .circle(radius * 0.6, 0, radius * 0.2)
+      .fill(DOT_COLOR);
+    stage.addChild(this.shape);
+
+    // put the picture on the body right away, before the first frame
+    this.update();
+  }
+
+  // copy where the body is, and how far it has turned, onto the picture
+  update() {
+    this.shape.x = this.body.position.x;
+    this.shape.y = this.body.position.y;
+    this.shape.rotation = this.body.angle;
+  }
+}
 
 async function init() {
   const app = new Application();
@@ -63,6 +103,40 @@ async function init() {
     mouse.y = event.clientY;
   });
 
+  // the physics world; enableSleeping lets resting bodies stop being calculated
+  const engine = Engine.create({ enableSleeping: true });
+
+  // 1 is Matter's default, but we set it on purpose so the pull is easy to find and tune later
+  engine.gravity.y = 1;
+
+  // a floor that never moves, along the bottom of the window.
+  // Matter places a rectangle by its center, so the center sits half a thickness above the bottom edge
+  const floorWidth = app.screen.width;
+  const floorX = app.screen.width / 2;
+  const floorY = app.screen.height - FLOOR_THICKNESS / 2;
+  const floorBody = Bodies.rectangle(floorX, floorY, floorWidth, FLOOR_THICKNESS, { isStatic: true });
+  Composite.add(engine.world, floorBody);
+
+  // draw the floor around (0, 0), then move the picture to the body's center
+  const floorShape = new Graphics()
+    .rect(-floorWidth / 2, -FLOOR_THICKNESS / 2, floorWidth, FLOOR_THICKNESS)
+    .fill(FLOOR_COLOR);
+  floorShape.x = floorBody.position.x;
+  floorShape.y = floorBody.position.y;
+  app.stage.addChild(floorShape);
+
+  // every falling circle, so the ticker can update them all
+  const fallingCircles = [];
+
+  // drop one circle at the start, from the top middle
+  fallingCircles.push(new FallingCircle(app.screen.width / 2, 0, CIRCLE_RADIUS, engine, app.stage));
+
+  // TEMPORARY test helper: a click drops another circle from the top at the click's x.
+  // remove this once real scales are added
+  window.addEventListener('click', (event) => {
+    fallingCircles.push(new FallingCircle(event.clientX, 0, CIRCLE_RADIUS, engine, app.stage));
+  });
+
   app.ticker.add(() => {
     // the points live inside the scaled rope, so convert the mouse into rope units
     const target = {
@@ -71,6 +145,14 @@ async function init() {
     };
     moveHeadTowardMouse(points[0], target);
     pullBodyBehindHead(points, spacing);
+
+    // move the physics world forward by one frame's worth of time (in milliseconds)
+    Engine.update(engine, 1000 / 60);
+
+    // then make every picture match its body
+    for (let i = 0; i < fallingCircles.length; i++) {
+      fallingCircles[i].update();
+    }
   });
 }
 
