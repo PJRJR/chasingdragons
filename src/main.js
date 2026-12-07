@@ -37,6 +37,26 @@ const NET_HEIGHT_SHARE = 0.25;
 // how long the net takes to catch up with the mouse, in seconds
 const NET_FOLLOW_SECONDS = 0.08;
 
+// the net swing, in four steps. angles are in radians (0 = the net's resting angle,
+// positive turns it to the right, negative to the left). durations are in seconds
+const WIND_UP_ANGLE = 0.35;
+const WIND_UP_SECONDS = 0.2;
+const SWEEP_ANGLE = -1.1;
+const SWEEP_SECONDS = 0.12;
+const OVERSHOOT_ANGLE = -1.3;
+const OVERSHOOT_SECONDS = 0.08;
+const SETTLE_ANGLE = 0;
+const SETTLE_SECONDS = 0.35;
+
+// how long to wait after a swing ends before another one may start, in seconds
+const SWING_COOLDOWN = 0.3;
+
+// true only during the fast sweep, the one part of the swing that will be able to catch things
+let isSweeping = false;
+
+// when the last swing ended, in seconds since the page opened
+let lastSwingEndTime = 0;
+
 // one falling circle: a Matter body does the physics, a Pixi shape does the drawing
 class FallingCircle {
   constructor(x, y, radius, engine, stage) {
@@ -143,10 +163,12 @@ async function init() {
   // drop one circle at the start, from the top middle
   fallingCircles.push(new FallingCircle(app.screen.width / 2, 0, CIRCLE_RADIUS, engine, app.stage));
 
-  // TEMPORARY test helper: a click drops another circle from the top at the click's x.
+  // TEMPORARY test helper: pressing the D key drops another circle from the top at the mouse's x.
   // remove this once real scales are added
-  window.addEventListener('click', (event) => {
-    fallingCircles.push(new FallingCircle(event.clientX, 0, CIRCLE_RADIUS, engine, app.stage));
+  window.addEventListener('keydown', (event) => {
+    if (event.key === 'd' || event.key === 'D') {
+      fallingCircles.push(new FallingCircle(mouse.x, 0, CIRCLE_RADIUS, engine, app.stage));
+    }
   });
 
   // load the net picture and make a sprite from it
@@ -180,6 +202,26 @@ async function init() {
     moveNetY(event.clientY);
   });
 
+  // build the swing once; every click replays this same timeline
+  const swing = buildSwingTimeline(net);
+
+  // a click anywhere swings the net, unless it is still swinging or has only just finished
+  window.addEventListener('click', () => {
+    // performance.now() is in milliseconds, so divide by 1000 to get seconds
+    const now = performance.now() / 1000;
+    const secondsSinceLastSwing = now - lastSwingEndTime;
+
+    if (swing.isActive()) {
+      return;
+    }
+    if (secondsSinceLastSwing < SWING_COOLDOWN) {
+      return;
+    }
+
+    // restart rewinds to the beginning and plays
+    swing.restart();
+  });
+
   app.ticker.add(() => {
     // the points live inside the scaled rope, so convert the mouse into rope units
     const target = {
@@ -197,6 +239,66 @@ async function init() {
       fallingCircles[i].update();
     }
   });
+}
+
+// builds the whole net swing as one timeline: four rotation tweens that play one after another.
+// it starts paused, so nothing moves until a click plays it
+function buildSwingTimeline(net) {
+  const timeline = gsap.timeline({
+    paused: true,
+
+    // runs on every frame the timeline is playing, and not at all while it is at rest
+    onUpdate: () => {
+      const degrees = net.rotation * (180 / Math.PI);
+      console.log('net rotation', degrees.toFixed(1), 'degrees, isSweeping:', isSweeping);
+    },
+
+    // remember when the swing ended, so the cooldown can be measured from here
+    onComplete: () => {
+      lastSwingEndTime = performance.now() / 1000;
+    },
+  });
+
+  // 1. wind up: pull back to the right, slowing down as it gets there
+  timeline.addLabel('windUp');
+  timeline.to(net, {
+    rotation: WIND_UP_ANGLE,
+    duration: WIND_UP_SECONDS,
+    ease: 'power2.out',
+  });
+
+  // 2. sweep: whip to the left, starting slow and ending fast.
+  // isSweeping is switched on and off here so it is true for this tween only
+  timeline.addLabel('sweep');
+  timeline.to(net, {
+    rotation: SWEEP_ANGLE,
+    duration: SWEEP_SECONDS,
+    ease: 'power3.in',
+    onStart: () => {
+      isSweeping = true;
+    },
+    onComplete: () => {
+      isSweeping = false;
+    },
+  });
+
+  // 3. overshoot: carry a little past the end of the sweep
+  timeline.addLabel('overshoot');
+  timeline.to(net, {
+    rotation: OVERSHOOT_ANGLE,
+    duration: OVERSHOOT_SECONDS,
+    ease: 'power2.out',
+  });
+
+  // 4. settle: ease back to the resting angle
+  timeline.addLabel('settle');
+  timeline.to(net, {
+    rotation: SETTLE_ANGLE,
+    duration: SETTLE_SECONDS,
+    ease: 'power2.inOut',
+  });
+
+  return timeline;
 }
 
 // how much to shrink the picture so its length matches the target length on screen
