@@ -57,8 +57,12 @@ const WANDER_COOLDOWN = 0.4;
 // when true, three circles are drawn around the head to show the distances above
 const DEBUG_BEHAVIOR = true;
 
-// the dragon's length as a fraction of the window width
-const LENGTH_OF_WINDOW = 1 / 3;
+// the dragon's length as a share of the window width
+const DRAGON_LENGTH_SHARE = 0.45;
+
+// how bold the dragon's body is. 1 is the picture's own thickness, 2 is twice as thick.
+// the length stays the same, so only the thickness changes
+const DRAGON_THICKNESS_SCALE = 1.5;
 
 // size and colors of the physics test shapes
 const FLOOR_THICKNESS = 20;
@@ -90,7 +94,7 @@ const HOOP_TILT_DEGREES = 13;
 const DEBUG_HOOP = true;
 
 // the net's height as a share of the window height
-const NET_HEIGHT_SHARE = 0.25;
+const NET_HEIGHT_SHARE = 0.15;
 
 // how long the net takes to catch up with the mouse, in seconds
 const NET_FOLLOW_SECONDS = 0.08;
@@ -207,8 +211,11 @@ async function init() {
   );
 
   // spread the points so the whole picture fits along the rope without stretching.
-  // these are picture pixels; the rope's scale (below) turns them into screen size
-  const spacing = texture.width / POINT_COUNT;
+  // these are picture pixels; the rope's scale (below) turns them into screen size.
+  // getDragonScale makes the whole rope bigger by DRAGON_THICKNESS_SCALE to thicken it,
+  // which would also make it longer. dividing the spacing by the same number
+  // moves the points closer together, so the length on screen stays the same
+  const spacing = texture.width / POINT_COUNT / DRAGON_THICKNESS_SCALE;
 
   // start every point in a straight line, one spacing apart
   const points = [];
@@ -220,8 +227,8 @@ async function init() {
   const rope = new MeshRope({ texture, points });
   app.stage.addChild(rope);
 
-  // shrink the rope evenly so its length is a third of the window
-  // and its thickness shrinks by the same amount (keeps the picture's shape)
+  // shrink the rope evenly so its length is DRAGON_LENGTH_SHARE of the window.
+  // the thickness shrinks by the same amount, then DRAGON_THICKNESS_SCALE makes it bolder
   rope.scale.set(getDragonScale(texture));
 
   // when the window changes size, resize the dragon to match
@@ -656,8 +663,13 @@ function buildSwingTimeline(net, checkCatches) {
 
 // how much to shrink the picture so its length matches the target length on screen
 function getDragonScale(texture) {
-  const targetLength = window.innerWidth * LENGTH_OF_WINDOW;
-  return targetLength / texture.width;
+  const targetLength = window.innerWidth * DRAGON_LENGTH_SHARE;
+  const lengthScale = targetLength / texture.width;
+
+  // the rope's scale changes its length and its thickness together, so multiplying here
+  // makes both bigger. the spacing between the points is divided by the same number
+  // (see init), which cancels the extra length and leaves only the extra thickness
+  return lengthScale * DRAGON_THICKNESS_SCALE;
 }
 
 // switches the dragon to a new state. does nothing if it is already in that state,
