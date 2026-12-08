@@ -21,8 +21,19 @@ const Composite = Matter.Composite;
 // how many joints the bendable body has
 const POINT_COUNT = 20;
 
-// how much of the remaining distance the head covers each frame (0 to 1)
-const HEAD_EASE = 0.1;
+// how fast the dragon wanders, in pixels per frame
+const WANDER_SPEED = 2.5;
+
+// the share of the gap between the current velocity and the desired velocity
+// that is closed each frame (0 = never changes, 1 = changes instantly)
+const STEER_EASE = 0.08;
+
+// the largest random change to the wander heading per frame, in radians.
+// the turn away from an edge uses this same limit, so it is just as gentle
+const WANDER_TURN = 0.05;
+
+// how close to an edge the head may get, in pixels, before it starts turning back
+const EDGE_MARGIN = 150;
 
 // the dragon's length as a fraction of the window width
 const LENGTH_OF_WINDOW = 1 / 3;
@@ -90,6 +101,17 @@ let caughtCount = 0;
 
 // false until the first click, then true for the rest of the visit
 let hasWoken = false;
+
+// where the dragon's head is, in screen pixels. it starts in the middle of the screen
+let headX = window.innerWidth / 2;
+let headY = window.innerHeight / 2;
+
+// how far the head moves each frame, in pixels. it starts at zero, so the dragon starts still
+let headVx = 0;
+let headVy = 0;
+
+// the direction the dragon wants to wander in, in radians. it starts as a random direction
+let wanderAngle = Math.random() * Math.PI * 2;
 
 // the wake sound. making the Howl starts loading the file right away,
 // but nothing is heard until play() is called
@@ -363,13 +385,16 @@ async function init() {
     swing.restart();
   });
 
-  app.ticker.add(() => {
-    // the points live inside the scaled rope, so convert the mouse into rope units
-    const target = {
-      x: mouse.x / rope.scale.x,
-      y: mouse.y / rope.scale.y,
-    };
-    moveHeadTowardMouse(points[0], target);
+  // Pixi hands the ticker to this function. ticker.deltaTime is 1 on a normal 60 fps frame,
+  // and bigger when a frame took longer
+  app.ticker.add((ticker) => {
+    // decide where the dragon wants to go, then steer the head that way
+    const desired = wanderVelocity();
+    moveHead(desired, ticker.deltaTime);
+
+    // the points live inside the scaled rope, so convert the head from screen pixels into rope units
+    points[0].x = headX / rope.scale.x;
+    points[0].y = headY / rope.scale.y;
     pullBodyBehindHead(points, spacing);
 
     // move the physics world forward by one frame's worth of time (in milliseconds).
@@ -472,10 +497,76 @@ function getDragonScale(texture) {
   return targetLength / texture.width;
 }
 
-// the head moves a fraction of the way to the mouse, so it slows as it gets close
-function moveHeadTowardMouse(head, mouse) {
-  head.x += (mouse.x - head.x) * HEAD_EASE;
-  head.y += (mouse.y - head.y) * HEAD_EASE;
+// returns the velocity the dragon would like to have right now, as { x, y }.
+// it always has the length WANDER_SPEED; only its direction changes
+function wanderVelocity() {
+  const isNearEdge =
+    headX < EDGE_MARGIN ||
+    headX > window.innerWidth - EDGE_MARGIN ||
+    headY < EDGE_MARGIN ||
+    headY > window.innerHeight - EDGE_MARGIN;
+
+  if (isNearEdge) {
+    // the direction from the head to the middle of the screen
+    const centerX = window.innerWidth / 2;
+    const centerY = window.innerHeight / 2;
+    const angleToCenter = Math.atan2(centerY - headY, centerX - headX);
+
+    // how far wanderAngle has to turn to point at the center.
+    // a plain subtraction can give the long way around (for example 350 degrees
+    // instead of -10). taking the sin and cos of the gap and feeding them back
+    // into atan2 always gives the short way, between -PI and PI
+    const gap = angleToCenter - wanderAngle;
+    let turn = Math.atan2(Math.sin(gap), Math.cos(gap));
+
+    // only turn a little each frame, so the dragon curves instead of snapping
+    if (turn > WANDER_TURN) {
+      turn = WANDER_TURN;
+    }
+    if (turn < -WANDER_TURN) {
+      turn = -WANDER_TURN;
+    }
+
+    wanderAngle = wanderAngle + turn;
+  } else {
+    // away from the edges, drift the heading by a small random amount.
+    // Math.random() is 0 to 1, so this gives -WANDER_TURN to +WANDER_TURN
+    const randomTurn = (Math.random() * 2 - 1) * WANDER_TURN;
+    wanderAngle = wanderAngle + randomTurn;
+  }
+
+  // turn the angle into an x and y speed
+  return {
+    x: Math.cos(wanderAngle) * WANDER_SPEED,
+    y: Math.sin(wanderAngle) * WANDER_SPEED,
+  };
+}
+
+// steers the head toward the desired velocity, then moves it.
+// deltaTime is 1 on a normal frame, so multiplying by it keeps the speed
+// the same on fast and slow screens
+function moveHead(desired, deltaTime) {
+  // close a share of the gap between the current velocity and the desired one
+  headVx = headVx + (desired.x - headVx) * STEER_EASE * deltaTime;
+  headVy = headVy + (desired.y - headVy) * STEER_EASE * deltaTime;
+
+  // move the head by its velocity
+  headX = headX + headVx * deltaTime;
+  headY = headY + headVy * deltaTime;
+
+  // last guard: never let the head leave the window
+  if (headX < 0) {
+    headX = 0;
+  }
+  if (headX > window.innerWidth) {
+    headX = window.innerWidth;
+  }
+  if (headY < 0) {
+    headY = 0;
+  }
+  if (headY > window.innerHeight) {
+    headY = window.innerHeight;
+  }
 }
 
 // each point sits exactly one spacing behind the point ahead of it
