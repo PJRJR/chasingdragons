@@ -76,6 +76,9 @@ const SETTLE_SECONDS = 0.35;
 // how long to wait after a swing ends before another one may start, in seconds
 const SWING_COOLDOWN = 0.3;
 
+// how loud the wake sound plays (0 = silent, 1 = full volume)
+const WAKE_VOLUME = 0.8;
+
 // true only during the fast sweep, the one part of the swing that will be able to catch things
 let isSweeping = false;
 
@@ -84,6 +87,24 @@ let lastSwingEndTime = 0;
 
 // how many circles the net has caught so far
 let caughtCount = 0;
+
+// false until the first click, then true for the rest of the visit
+let hasWoken = false;
+
+// the wake sound. making the Howl starts loading the file right away,
+// but nothing is heard until play() is called
+const wakeSound = new Howl({
+  src: ["/assets/sounds/chasingdragons-wake.mp3"],
+  volume: WAKE_VOLUME,
+
+  // these two report whether the file was found and could be read
+  onload: () => {
+    console.log("wake sound loaded");
+  },
+  onloaderror: (soundId, error) => {
+    console.log("wake sound failed to load:", error);
+  },
+});
 
 // one falling circle: a Matter body does the physics, a Pixi shape does the drawing
 class FallingCircle {
@@ -324,6 +345,9 @@ async function init() {
 
   // a click anywhere swings the net, unless it is still swinging or has only just finished
   window.addEventListener("click", () => {
+    // first, before any check that could stop early, so the very first click always counts
+    wakeDragon();
+
     // performance.now() is in milliseconds, so divide by 1000 to get seconds
     const now = performance.now() / 1000;
     const secondsSinceLastSwing = now - lastSwingEndTime;
@@ -359,6 +383,17 @@ async function init() {
       fallingCircles[i].update();
     }
   });
+}
+
+// plays the wake sound the first time it is called, and does nothing every time after
+function wakeDragon() {
+  if (hasWoken) {
+    return;
+  }
+
+  hasWoken = true;
+  wakeSound.play();
+  console.log("dragon awake");
 }
 
 // builds the whole net swing as one timeline: four rotation tweens that play one after another.
