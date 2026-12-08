@@ -28,6 +28,10 @@ const WANDER_SPEED = 2.5;
 // that is closed each frame (0 = never changes, 1 = changes instantly)
 const STEER_EASE = 0.08;
 
+// the same kind of share as STEER_EASE, but used while fleeing.
+// it is much bigger, so the dragon turns away from the net almost at once
+const FLEE_EASE = 0.3;
+
 // the largest random change to the wander heading per frame, in radians.
 // the turn away from an edge uses this same limit, so it is just as gentle
 const WANDER_TURN = 0.05;
@@ -37,6 +41,10 @@ const EDGE_MARGIN = 150;
 
 // how fast the dragon flees, in pixels per frame
 const FLEE_SPEED = 7;
+
+// while fleeing, the dragon moves at least this many times faster than the hoop.
+// it is more than 1, so a fast net can never keep up with the dragon
+const NET_SPEED_MATCH = 1.3;
 
 // the net must come closer than this, in pixels, before a wandering dragon starts to flee
 const FLEE_ENTER_DISTANCE = 220;
@@ -48,13 +56,18 @@ const FLEE_EXIT_DISTANCE = 380;
 // closer than this, in pixels, the dragon flees at once and ignores the timers below
 const PANIC_DISTANCE = 110;
 
+// the head is never allowed closer to the middle of the hoop than this, in pixels.
+// it is smaller than PANIC_DISTANCE, so the dragon is already fleeing when it matters
+const SAFE_RADIUS = 90;
+
 // the shortest time a flee may last, in seconds
 const MIN_FLEE_TIME = 0.8;
 
 // how long the dragon must wander, in seconds, before it may flee again
 const WANDER_COOLDOWN = 0.4;
 
-// when true, three circles are drawn around the head to show the distances above
+// when true, four circles are drawn around the head to show the distances above,
+// and a dot is drawn on the point the dragon flees from
 const DEBUG_BEHAVIOR = true;
 
 // the dragon's length as a share of the window width
@@ -144,6 +157,9 @@ let dragonState = "wander";
 
 // how long the dragon has been in its current state, in seconds
 let stateTime = 0;
+
+// how fast the hoop is moving, in pixels per frame. the ticker measures it every frame
+let hoopSpeed = 0;
 
 // the wake sound. making the Howl starts loading the file right away,
 // but nothing is heard until play() is called
@@ -352,6 +368,37 @@ async function init() {
   // because it is a child of the net, it moves, scales, and rotates with the net
   net.addChild(hoop);
 
+  // returns where the middle of the hoop is on screen, as a Point.
+  // checkCatches uses hoop.toLocal to turn a screen position into a hoop position.
+  // toGlobal goes the other way: (0, 0) is the middle of the hoop, and this
+  // gives back where that is on screen, however the net is moved or turned
+  function hoopOnScreen() {
+    return hoop.toGlobal(new Point(0, 0));
+  }
+
+  // where the hoop was on the last frame, so its speed can be measured
+  let lastHoopX = hoopOnScreen().x;
+  let lastHoopY = hoopOnScreen().y;
+
+  // measures how far the hoop moved since the last frame and stores it in hoopSpeed.
+  // this counts every kind of movement: following the mouse and swinging
+  function updateHoopSpeed(deltaTime) {
+    const hoopPoint = hoopOnScreen();
+
+    const dx = hoopPoint.x - lastHoopX;
+    const dy = hoopPoint.y - lastHoopY;
+    const distanceMoved = Math.sqrt(dx * dx + dy * dy);
+
+    // a long frame lets the hoop move farther, so divide by deltaTime to get
+    // the distance for one normal frame. that is the same unit FLEE_SPEED uses
+    if (deltaTime > 0) {
+      hoopSpeed = distanceMoved / deltaTime;
+    }
+
+    lastHoopX = hoopPoint.x;
+    lastHoopY = hoopPoint.y;
+  }
+
   // show the catch zone as a thin outline while tuning
   if (DEBUG_HOOP) {
     const hoopOutline = new Graphics()
@@ -398,13 +445,10 @@ async function init() {
 
   // returns how far the head is from the middle of the hoop, in screen pixels
   function netDistance() {
-    // checkCatches uses hoop.toLocal to turn a screen position into a hoop position.
-    // toGlobal goes the other way: (0, 0) is the middle of the hoop, and this
-    // gives back where that is on screen, however the net is moved or turned
-    const hoopOnScreen = hoop.toGlobal(new Point(0, 0));
+    const hoopPoint = hoopOnScreen();
 
-    const dx = headX - hoopOnScreen.x;
-    const dy = headY - hoopOnScreen.y;
+    const dx = headX - hoopPoint.x;
+    const dy = headY - hoopPoint.y;
     return Math.sqrt(dx * dx + dy * dy);
   }
 
@@ -436,13 +480,13 @@ async function init() {
   }
 
   // returns the velocity the dragon would like to have while fleeing, as { x, y }.
-  // it points away from the hoop and has the length FLEE_SPEED
+  // it points away from the hoop. its length is FLEE_SPEED, or more if the net is fast
   function fleeVelocity() {
-    const hoopOnScreen = hoop.toGlobal(new Point(0, 0));
+    const hoopPoint = hoopOnScreen();
 
     // the arrow from the hoop to the head: following it moves the head away from the net
-    const awayX = headX - hoopOnScreen.x;
-    const awayY = headY - hoopOnScreen.y;
+    const awayX = headX - hoopPoint.x;
+    const awayY = headY - hoopPoint.y;
     const awayLength = Math.sqrt(awayX * awayX + awayY * awayY);
 
     // dividing an arrow by its own length keeps its direction and makes its length 1.
@@ -485,21 +529,111 @@ async function init() {
       }
     }
 
+    // the dragon always flees a little faster than the hoop is moving,
+    // and never slower than FLEE_SPEED
+    let fleeSpeed = hoopSpeed * NET_SPEED_MATCH;
+    if (fleeSpeed < FLEE_SPEED) {
+      fleeSpeed = FLEE_SPEED;
+    }
+
     // stretch the length 1 direction to the flee speed
     return {
-      x: directionX * FLEE_SPEED,
-      y: directionY * FLEE_SPEED,
+      x: directionX * fleeSpeed,
+      y: directionY * fleeSpeed,
     };
   }
 
-  // TEMPORARY debug helper: three thin circles around the head that show the panic,
-  // enter, and exit distances. remove this once the flee behavior is tuned
+  // the last word on where the head is: if it is closer to the middle of the hoop
+  // than SAFE_RADIUS, it is moved straight out until it is exactly SAFE_RADIUS away
+  function keepHeadOutOfHoop() {
+    const hoopPoint = hoopOnScreen();
+
+    // the arrow from the hoop to the head, and its length
+    const awayX = headX - hoopPoint.x;
+    const awayY = headY - hoopPoint.y;
+    const distance = Math.sqrt(awayX * awayX + awayY * awayY);
+
+    // far enough already, so there is nothing to do
+    if (distance >= SAFE_RADIUS) {
+      return;
+    }
+
+    // the direction to push in, with length 1. if the head is exactly on the hoop
+    // there is no direction, so push to the right
+    let directionX = 1;
+    let directionY = 0;
+    if (distance > 0) {
+      directionX = awayX / distance;
+      directionY = awayY / distance;
+    }
+
+    // put the head on the safe circle, straight out from the hoop
+    headX = hoopPoint.x + directionX * SAFE_RADIUS;
+    headY = hoopPoint.y + directionY * SAFE_RADIUS;
+
+    // if that went past the left or right edge, put the head on that edge instead,
+    // then move it up or down the edge until it is SAFE_RADIUS from the hoop again
+    if (headX < 0 || headX > window.innerWidth) {
+      if (headX < 0) {
+        headX = 0;
+      } else {
+        headX = window.innerWidth;
+      }
+
+      // slide toward the half of the window the hoop is not in, where there is more room
+      const slide = slideDistance(headX - hoopPoint.x);
+      if (hoopPoint.y < window.innerHeight / 2) {
+        headY = hoopPoint.y + slide;
+      } else {
+        headY = hoopPoint.y - slide;
+      }
+    }
+
+    // the same for the top and bottom edges, sliding left or right
+    if (headY < 0 || headY > window.innerHeight) {
+      if (headY < 0) {
+        headY = 0;
+      } else {
+        headY = window.innerHeight;
+      }
+
+      const slide = slideDistance(headY - hoopPoint.y);
+      if (hoopPoint.x < window.innerWidth / 2) {
+        headX = hoopPoint.x + slide;
+      } else {
+        headX = hoopPoint.x - slide;
+      }
+    }
+  }
+
+  // the head is on an edge, and "gap" is how far the hoop is from that edge.
+  // returns how far along the edge the head must be to sit exactly SAFE_RADIUS
+  // from the hoop. this is the Pythagorean theorem: the gap and the slide are the
+  // two short sides of a right triangle, and SAFE_RADIUS is the long side
+  function slideDistance(gap) {
+    const slideSquared = SAFE_RADIUS * SAFE_RADIUS - gap * gap;
+
+    // the hoop is already more than SAFE_RADIUS from the edge, so no slide is needed
+    if (slideSquared <= 0) {
+      return 0;
+    }
+    return Math.sqrt(slideSquared);
+  }
+
+  // TEMPORARY debug helper: four thin circles around the head that show the safe, panic,
+  // enter, and exit distances, and a dot on the point the dragon flees from.
+  // remove this once the flee behavior is tuned
   const behaviorCircles = new Graphics();
   app.stage.addChild(behaviorCircles);
 
   function drawBehaviorDebug() {
     // erase last frame's circles, then draw them again at the head's new position
     behaviorCircles.clear();
+
+    // white: the middle of the hoop is never allowed inside this
+    behaviorCircles
+      .circle(headX, headY, SAFE_RADIUS)
+      .stroke({ width: 1, color: 0xffffff });
 
     // red: panic
     behaviorCircles
@@ -515,6 +649,10 @@ async function init() {
     behaviorCircles
       .circle(headX, headY, FLEE_EXIT_DISTANCE)
       .stroke({ width: 1, color: 0x3399ff });
+
+    // pink dot: the point the dragon flees from, which is the middle of the hoop
+    const hoopPoint = hoopOnScreen();
+    behaviorCircles.circle(hoopPoint.x, hoopPoint.y, 5).fill(0xff66cc);
   }
 
   // build the swing once; every click replays this same timeline.
@@ -547,6 +685,10 @@ async function init() {
     // ticker.deltaMS is how long the last frame took in milliseconds,
     // so divide by 1000 to get seconds for the state timers
     const deltaSeconds = ticker.deltaMS / 1000;
+
+    // measure the hoop first, so the flee below can use its speed
+    updateHoopSpeed(ticker.deltaTime);
+
     updateDragonState(deltaSeconds);
 
     // decide where the dragon wants to go, then steer the head that way
@@ -557,6 +699,9 @@ async function init() {
       desired = wanderVelocity();
     }
     moveHead(desired, ticker.deltaTime);
+
+    // after the head has moved, so nothing later in the frame can undo it
+    keepHeadOutOfHoop();
 
     if (DEBUG_BEHAVIOR) {
       drawBehaviorDebug();
@@ -740,9 +885,22 @@ function wanderVelocity() {
 // deltaTime is 1 on a normal frame, so multiplying by it keeps the speed
 // the same on fast and slow screens
 function moveHead(desired, deltaTime) {
+  // wandering turns gently, fleeing turns sharply
+  let ease = STEER_EASE;
+  if (dragonState === "flee") {
+    ease = FLEE_EASE;
+  }
+
+  // a long frame closes more of the gap, but never more than all of it.
+  // without this limit a very slow frame would overshoot the desired velocity
+  let share = ease * deltaTime;
+  if (share > 1) {
+    share = 1;
+  }
+
   // close a share of the gap between the current velocity and the desired one
-  headVx = headVx + (desired.x - headVx) * STEER_EASE * deltaTime;
-  headVy = headVy + (desired.y - headVy) * STEER_EASE * deltaTime;
+  headVx = headVx + (desired.x - headVx) * share;
+  headVy = headVy + (desired.y - headVy) * share;
 
   // move the head by its velocity
   headX = headX + headVx * deltaTime;
