@@ -35,6 +35,28 @@ const WANDER_TURN = 0.05;
 // how close to an edge the head may get, in pixels, before it starts turning back
 const EDGE_MARGIN = 150;
 
+// how fast the dragon flees, in pixels per frame
+const FLEE_SPEED = 7;
+
+// the net must come closer than this, in pixels, before a wandering dragon starts to flee
+const FLEE_ENTER_DISTANCE = 220;
+
+// the net must be farther than this, in pixels, before a fleeing dragon calms down.
+// it is bigger than the enter distance on purpose, so the two switches are far apart
+const FLEE_EXIT_DISTANCE = 380;
+
+// closer than this, in pixels, the dragon flees at once and ignores the timers below
+const PANIC_DISTANCE = 110;
+
+// the shortest time a flee may last, in seconds
+const MIN_FLEE_TIME = 0.8;
+
+// how long the dragon must wander, in seconds, before it may flee again
+const WANDER_COOLDOWN = 0.4;
+
+// when true, three circles are drawn around the head to show the distances above
+const DEBUG_BEHAVIOR = true;
+
 // the dragon's length as a fraction of the window width
 const LENGTH_OF_WINDOW = 1 / 3;
 
@@ -112,6 +134,12 @@ let headVy = 0;
 
 // the direction the dragon wants to wander in, in radians. it starts as a random direction
 let wanderAngle = Math.random() * Math.PI * 2;
+
+// what the dragon is doing right now: either "wander" or "flee"
+let dragonState = "wander";
+
+// how long the dragon has been in its current state, in seconds
+let stateTime = 0;
 
 // the wake sound. making the Howl starts loading the file right away,
 // but nothing is heard until play() is called
@@ -361,6 +389,127 @@ async function init() {
     }
   }
 
+  // returns how far the head is from the middle of the hoop, in screen pixels
+  function netDistance() {
+    // checkCatches uses hoop.toLocal to turn a screen position into a hoop position.
+    // toGlobal goes the other way: (0, 0) is the middle of the hoop, and this
+    // gives back where that is on screen, however the net is moved or turned
+    const hoopOnScreen = hoop.toGlobal(new Point(0, 0));
+
+    const dx = headX - hoopOnScreen.x;
+    const dy = headY - hoopOnScreen.y;
+    return Math.sqrt(dx * dx + dy * dy);
+  }
+
+  // decides whether the dragon should be wandering or fleeing.
+  // deltaSeconds is how long the last frame took
+  function updateDragonState(deltaSeconds) {
+    stateTime = stateTime + deltaSeconds;
+
+    const distance = netDistance();
+
+    if (distance < PANIC_DISTANCE) {
+      // panic: the net is right on top of the dragon, so no timer is checked
+      setDragonState("flee");
+    } else if (
+      dragonState === "wander" &&
+      distance < FLEE_ENTER_DISTANCE &&
+      stateTime > WANDER_COOLDOWN
+    ) {
+      // the net came close, and the dragon has wandered long enough to react again
+      setDragonState("flee");
+    } else if (
+      dragonState === "flee" &&
+      distance > FLEE_EXIT_DISTANCE &&
+      stateTime > MIN_FLEE_TIME
+    ) {
+      // the net is far away, and the dragon has fled long enough to calm down
+      setDragonState("wander");
+    }
+  }
+
+  // returns the velocity the dragon would like to have while fleeing, as { x, y }.
+  // it points away from the hoop and has the length FLEE_SPEED
+  function fleeVelocity() {
+    const hoopOnScreen = hoop.toGlobal(new Point(0, 0));
+
+    // the arrow from the hoop to the head: following it moves the head away from the net
+    const awayX = headX - hoopOnScreen.x;
+    const awayY = headY - hoopOnScreen.y;
+    const awayLength = Math.sqrt(awayX * awayX + awayY * awayY);
+
+    // dividing an arrow by its own length keeps its direction and makes its length 1.
+    // if the hoop is exactly on the head there is no direction, so this stays at zero
+    let directionX = 0;
+    let directionY = 0;
+    if (awayLength > 0) {
+      directionX = awayX / awayLength;
+      directionY = awayY / awayLength;
+    }
+
+    const isNearEdge =
+      headX < EDGE_MARGIN ||
+      headX > window.innerWidth - EDGE_MARGIN ||
+      headY < EDGE_MARGIN ||
+      headY > window.innerHeight - EDGE_MARGIN;
+
+    if (isNearEdge) {
+      // the arrow from the head to the middle of the screen, also made length 1
+      const centerX = window.innerWidth / 2 - headX;
+      const centerY = window.innerHeight / 2 - headY;
+      const centerLength = Math.sqrt(centerX * centerX + centerY * centerY);
+
+      // adding the two arrows gives a direction halfway between "away from the net"
+      // and "back toward the middle". the part that pushes into the edge is cancelled
+      // and the part that runs along the edge is kept, so the dragon slides along it
+      if (centerLength > 0) {
+        directionX = directionX + centerX / centerLength;
+        directionY = directionY + centerY / centerLength;
+      }
+
+      // two arrows added together are no longer length 1, so fix the length again.
+      // without this the dragon would slow down or speed up near the edges
+      const sumLength = Math.sqrt(
+        directionX * directionX + directionY * directionY,
+      );
+      if (sumLength > 0) {
+        directionX = directionX / sumLength;
+        directionY = directionY / sumLength;
+      }
+    }
+
+    // stretch the length 1 direction to the flee speed
+    return {
+      x: directionX * FLEE_SPEED,
+      y: directionY * FLEE_SPEED,
+    };
+  }
+
+  // TEMPORARY debug helper: three thin circles around the head that show the panic,
+  // enter, and exit distances. remove this once the flee behavior is tuned
+  const behaviorCircles = new Graphics();
+  app.stage.addChild(behaviorCircles);
+
+  function drawBehaviorDebug() {
+    // erase last frame's circles, then draw them again at the head's new position
+    behaviorCircles.clear();
+
+    // red: panic
+    behaviorCircles
+      .circle(headX, headY, PANIC_DISTANCE)
+      .stroke({ width: 1, color: 0xff3333 });
+
+    // yellow: the net coming inside this starts a flee
+    behaviorCircles
+      .circle(headX, headY, FLEE_ENTER_DISTANCE)
+      .stroke({ width: 1, color: 0xffdd33 });
+
+    // blue: the net going outside this ends a flee
+    behaviorCircles
+      .circle(headX, headY, FLEE_EXIT_DISTANCE)
+      .stroke({ width: 1, color: 0x3399ff });
+  }
+
   // build the swing once; every click replays this same timeline.
   // the timeline is handed checkCatches so it can call it during the sweep
   const swing = buildSwingTimeline(net, checkCatches);
@@ -388,9 +537,23 @@ async function init() {
   // Pixi hands the ticker to this function. ticker.deltaTime is 1 on a normal 60 fps frame,
   // and bigger when a frame took longer
   app.ticker.add((ticker) => {
+    // ticker.deltaMS is how long the last frame took in milliseconds,
+    // so divide by 1000 to get seconds for the state timers
+    const deltaSeconds = ticker.deltaMS / 1000;
+    updateDragonState(deltaSeconds);
+
     // decide where the dragon wants to go, then steer the head that way
-    const desired = wanderVelocity();
+    let desired;
+    if (dragonState === "flee") {
+      desired = fleeVelocity();
+    } else {
+      desired = wanderVelocity();
+    }
     moveHead(desired, ticker.deltaTime);
+
+    if (DEBUG_BEHAVIOR) {
+      drawBehaviorDebug();
+    }
 
     // the points live inside the scaled rope, so convert the head from screen pixels into rope units
     points[0].x = headX / rope.scale.x;
@@ -495,6 +658,25 @@ function buildSwingTimeline(net, checkCatches) {
 function getDragonScale(texture) {
   const targetLength = window.innerWidth * LENGTH_OF_WINDOW;
   return targetLength / texture.width;
+}
+
+// switches the dragon to a new state. does nothing if it is already in that state,
+// so it is safe to call every frame
+function setDragonState(newState) {
+  if (newState === dragonState) {
+    return;
+  }
+
+  // going from flee back to wander: point the wander heading the way the head
+  // is already moving, so the wander picks up where the flee left off.
+  // atan2 turns an x and y speed into an angle
+  if (dragonState === "flee" && newState === "wander") {
+    wanderAngle = Math.atan2(headVy, headVx);
+  }
+
+  dragonState = newState;
+  stateTime = 0;
+  console.log("dragon state:", newState);
 }
 
 // returns the velocity the dragon would like to have right now, as { x, y }.
