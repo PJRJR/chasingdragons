@@ -221,8 +221,23 @@ const SETTLE_SECONDS = 0.35;
 // how long to wait after a swing ends before another one may start, in seconds
 const SWING_COOLDOWN = 0.3;
 
+// how long after a swing starts the swish plays, in seconds, so it lines up with the fast sweep
+const SWISH_DELAY = 0.1;
+
 // how loud the wake sound plays (0 = silent, 1 = full volume)
 const WAKE_VOLUME = 0.8;
+
+// how loud the net swish plays
+const SWISH_VOLUME = 0.3;
+
+// how loud the clink of a scale landing plays
+const CLINK_VOLUME = 0.2;
+
+// how loud the sound of catching a scale plays
+const CATCH_VOLUME = 0.5;
+
+// how loud the sound of the dragon bumping a wall plays
+const BUMP_VOLUME = 0.2;
 
 // true only during the fast sweep, the one part of the swing that will be able to catch things
 let isSweeping = false;
@@ -300,6 +315,60 @@ const wakeSound = new Howl({
   },
 });
 
+// two swish sounds, so swings do not all sound the same
+const swishSounds = [
+  new Howl({
+    src: ["/assets/sounds/chasingdragons-swish1.mp3"],
+    volume: SWISH_VOLUME,
+    onloaderror: (soundId, error) => {
+      console.log("swish1 failed to load:", error);
+    },
+  }),
+  new Howl({
+    src: ["/assets/sounds/chasingdragons-swish2.mp3"],
+    volume: SWISH_VOLUME,
+    onloaderror: (soundId, error) => {
+      console.log("swish2 failed to load:", error);
+    },
+  }),
+];
+
+// two clink sounds, for a scale landing
+const clinkSounds = [
+  new Howl({
+    src: ["/assets/sounds/chasingdragons-clink1.mp3"],
+    volume: CLINK_VOLUME,
+    onloaderror: (soundId, error) => {
+      console.log("clink1 failed to load:", error);
+    },
+  }),
+  new Howl({
+    src: ["/assets/sounds/chasingdragons-clink2.mp3"],
+    volume: CLINK_VOLUME,
+    onloaderror: (soundId, error) => {
+      console.log("clink2 failed to load:", error);
+    },
+  }),
+];
+
+// the sound of catching a scale
+const catchSound = new Howl({
+  src: ["/assets/sounds/chasingdragons-catch.mp3"],
+  volume: CATCH_VOLUME,
+  onloaderror: (soundId, error) => {
+    console.log("catch sound failed to load:", error);
+  },
+});
+
+// the sound of the dragon bumping a wall
+const bumpSound = new Howl({
+  src: ["/assets/sounds/chasingdragons-bump.mp3"],
+  volume: BUMP_VOLUME,
+  onloaderror: (soundId, error) => {
+    console.log("bump sound failed to load:", error);
+  },
+});
+
 // one jade scale: a Matter body does the physics, a Pixi shape does the drawing
 class Scale {
   constructor(x, y, engine, layer, floorTop) {
@@ -314,6 +383,9 @@ class Scale {
     // phaseTime is how long it has been in the current phase, in seconds
     this.phase = "falling";
     this.phaseTime = 0;
+
+    // false until this scale has made its clink, so it clinks only once
+    this.hasClinked = false;
 
     // the physics body. bodies that share the same negative group never collide
     // with each other, but they still collide with everything else, like the floor
@@ -357,6 +429,13 @@ class Scale {
       const bottom = this.body.position.y + SCALE_RADIUS;
       const isOnFloor = Math.abs(bottom - this.floorTop) <= LAND_TOLERANCE;
       const isSlow = Math.abs(this.body.velocity.y) < LAND_SPEED;
+
+      // the first touch of the floor clinks, even if the scale is still bouncing.
+      // the flag is set at once, so later bounces stay silent
+      if (isOnFloor && !this.hasClinked) {
+        this.hasClinked = true;
+        playOneOf(clinkSounds);
+      }
 
       if (isOnFloor && isSlow) {
         this.setPhase("resting");
@@ -771,6 +850,7 @@ async function init() {
         // any phase can be caught. score it before removing, because afterwards
         // scales[i] is no longer this scale
         addPoints(scales[i].points);
+        catchSound.play();
         removeScale(i);
       }
     }
@@ -975,6 +1055,7 @@ async function init() {
   function startBump() {
     slipTimeLeft = SLIP_TIME;
     timeSinceBump = 0;
+    bumpSound.play();
 
     const normal = wallNormal();
     let directionX = normal.x;
@@ -993,9 +1074,7 @@ async function init() {
     }
 
     // make the arrow length 1, so every slip has the same speed
-    const length = Math.sqrt(
-      directionX * directionX + directionY * directionY,
-    );
+    const length = Math.sqrt(directionX * directionX + directionY * directionY);
     slipDirectionX = directionX / length;
     slipDirectionY = directionY / length;
 
@@ -1054,6 +1133,9 @@ async function init() {
 
   // a click anywhere swings the net, unless it is still swinging or has only just finished
   window.addEventListener("click", () => {
+    // remember whether this is the very first click, before wakeDragon changes hasWoken
+    const isFirstClick = !hasWoken;
+
     // first, before any check that could stop early, so the very first click always counts
     wakeDragon();
 
@@ -1070,6 +1152,14 @@ async function init() {
 
     // restart rewinds to the beginning and plays
     swing.restart();
+
+    // the first click only wakes the dragon, so the wake sound is not covered by a swish
+    if (!isFirstClick) {
+      // delayedCall waits SWISH_DELAY seconds, then calls the function it is given
+      gsap.delayedCall(SWISH_DELAY, () => {
+        playOneOf(swishSounds);
+      });
+    }
   });
 
   // Pixi hands the ticker to this function. ticker.deltaTime is 1 on a normal 60 fps frame,
@@ -1137,6 +1227,13 @@ async function init() {
 // returns a random wait between SHED_MIN_TIME and SHED_MAX_TIME, in seconds
 function randomShedGap() {
   return SHED_MIN_TIME + Math.random() * (SHED_MAX_TIME - SHED_MIN_TIME);
+}
+
+// plays one sound, picked at random from the array
+function playOneOf(sounds) {
+  // Math.random() is 0 up to (not including) 1, so this is a whole number from 0 to length - 1
+  const index = Math.floor(Math.random() * sounds.length);
+  sounds[index].play();
 }
 
 // plays the wake sound the first time it is called, and does nothing every time after
