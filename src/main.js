@@ -117,6 +117,20 @@ const SCALE_COLOR = 0x00a86b;
 const SCALE_OUTLINE_COLOR = 0xffffff;
 const SCALE_OUTLINE_WIDTH = 1;
 
+// how long a scale lies on the floor before it starts to fade, in seconds
+const SCALE_REST_TIME = 0.5;
+
+// how long a scale takes to fade from solid to invisible, in seconds
+const SCALE_FADE_TIME = 0.4;
+
+// a scale on the floor moving up or down slower than this has landed,
+// in pixels per physics step
+const LAND_SPEED = 1;
+
+// how far, in pixels, a scale's bottom may be from the floor's top and still count
+// as touching it. physics bodies rarely line up exactly
+const LAND_TOLERANCE = 2;
+
 // how much time one physics step covers, in milliseconds (60 steps per second)
 const PHYSICS_STEP_MS = 1000 / 60;
 
@@ -230,7 +244,15 @@ const wakeSound = new Howl({
 
 // one jade scale: a Matter body does the physics, a Pixi shape does the drawing
 class Scale {
-  constructor(x, y, engine, layer) {
+  constructor(x, y, engine, layer, floorTop) {
+    // where the top of the floor is, so the scale can tell when it has landed
+    this.floorTop = floorTop;
+
+    // a scale goes "falling", then "resting", then "fading".
+    // phaseTime is how long it has been in the current phase, in seconds
+    this.phase = "falling";
+    this.phaseTime = 0;
+
     // the physics body. bodies that share the same negative group never collide
     // with each other, but they still collide with everything else, like the floor
     this.body = Bodies.circle(x, y, SCALE_RADIUS, {
@@ -256,6 +278,40 @@ class Scale {
     this.shape.x = this.body.position.x;
     this.shape.y = this.body.position.y;
     this.shape.rotation = this.body.angle;
+  }
+
+  // switches to a new phase and starts its clock again
+  setPhase(newPhase) {
+    this.phase = newPhase;
+    this.phaseTime = 0;
+  }
+
+  // moves the scale through its phases. returns true once it has faded out
+  // completely, which means it is ready to be removed
+  updatePhase(deltaSeconds) {
+    this.phaseTime = this.phaseTime + deltaSeconds;
+
+    if (this.phase === "falling") {
+      const bottom = this.body.position.y + SCALE_RADIUS;
+      const isOnFloor = Math.abs(bottom - this.floorTop) <= LAND_TOLERANCE;
+      const isSlow = Math.abs(this.body.velocity.y) < LAND_SPEED;
+
+      if (isOnFloor && isSlow) {
+        this.setPhase("resting");
+      }
+    } else if (this.phase === "resting") {
+      if (this.phaseTime >= SCALE_REST_TIME) {
+        this.setPhase("fading");
+      }
+    } else if (this.phase === "fading") {
+      // the share of the fade still left: 1 at the start, 0 at the end.
+      // Math.max stops a long last frame from making it negative
+      this.shape.alpha = Math.max(0, 1 - this.phaseTime / SCALE_FADE_TIME);
+
+      return this.phaseTime >= SCALE_FADE_TIME;
+    }
+
+    return false;
   }
 }
 
@@ -342,6 +398,9 @@ async function init() {
   floorShape.y = floorBody.position.y;
   app.stage.addChild(floorShape);
 
+  // the height of the floor's surface, where scales come to rest
+  const floorTop = floorBody.position.y - FLOOR_THICKNESS / 2;
+
   // every scale, so the ticker can update them all
   const scales = [];
 
@@ -411,11 +470,10 @@ async function init() {
     const spot = randomSpotOnBody(index);
 
     // the lowest a scale may start: resting on top of the floor, not inside it
-    const floorTop = floorBody.position.y - FLOOR_THICKNESS / 2;
     const lowestY = floorTop - SCALE_RADIUS;
     const startY = Math.min(spot.y, lowestY);
 
-    const scale = new Scale(spot.x, startY, engine, scaleLayer);
+    const scale = new Scale(spot.x, startY, engine, scaleLayer, floorTop);
 
     // flick it off the body. Math.random() * 2 - 1 is between -1 and 1,
     // so the sideways speed can go either way
@@ -452,8 +510,9 @@ async function init() {
     scales.splice(index, 1);
   }
 
-  // removes every scale that is completely past the left, right, or bottom edge
-  function removeLostScales() {
+  // removes every scale that is completely past the left, right, or bottom edge,
+  // and every scale that has finished fading on the floor
+  function removeLostScales(deltaSeconds) {
     // go from the end to the start, so removing one does not shift the ones still to check
     for (let i = scales.length - 1; i >= 0; i--) {
       const position = scales[i].body.position;
@@ -464,6 +523,14 @@ async function init() {
         position.y > app.screen.height + SCALE_RADIUS
       ) {
         removeScale(i);
+      } else if (!isPhysicsPaused) {
+        // paused scales keep their phase and time, like their position.
+        // "else" means a scale that was just removed is not touched again
+        const hasFaded = scales[i].updatePhase(deltaSeconds);
+
+        if (hasFaded) {
+          removeScale(i);
+        }
       }
     }
   }
@@ -483,7 +550,7 @@ async function init() {
   // remove this once shedding is tuned
   window.addEventListener("keydown", (event) => {
     if (event.key === "d" || event.key === "D") {
-      scales.push(new Scale(mouse.x, 0, engine, scaleLayer));
+      scales.push(new Scale(mouse.x, 0, engine, scaleLayer, floorTop));
     }
   });
 
@@ -495,6 +562,12 @@ async function init() {
       isPhysicsPaused = !isPhysicsPaused;
     }
   });
+
+  // TEMPORARY check: once a second, show how many scales exist, to confirm they are
+  // really removed. remove this once the fading is checked
+  setInterval(() => {
+    console.log("scales:", scales.length);
+  }, 1000);
 
   // load the net picture and make a sprite from it
   const netTexture = await Assets.load("/assets/images/chasingdragons-net.png");
@@ -896,7 +969,7 @@ async function init() {
       scales[i].update();
     }
 
-    removeLostScales();
+    removeLostScales(deltaSeconds);
   });
 }
 
