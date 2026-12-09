@@ -464,9 +464,6 @@ async function init() {
     const index = pickShedPoint();
     lastShedPoint = index;
 
-    // TEMPORARY: shows which point shed. remove this once shedding is tuned
-    console.log("shed from point", index);
-
     const spot = randomSpotOnBody(index);
 
     // the lowest a scale may start: resting on top of the floor, not inside it
@@ -562,12 +559,6 @@ async function init() {
       isPhysicsPaused = !isPhysicsPaused;
     }
   });
-
-  // TEMPORARY check: once a second, show how many scales exist, to confirm they are
-  // really removed. remove this once the fading is checked
-  setInterval(() => {
-    console.log("scales:", scales.length);
-  }, 1000);
 
   // load the net picture and make a sprite from it
   const netTexture = await Assets.load("/assets/images/chasingdragons-net.png");
@@ -679,10 +670,13 @@ async function init() {
       const ellipseValue = shareX * shareX + shareY * shareY;
 
       if (ellipseValue <= 1) {
+        // any phase can be caught. read it before removing, because afterwards
+        // scales[i] is no longer this scale
+        const phase = scales[i].phase;
         removeScale(i);
 
         caughtCount = caughtCount + 1;
-        console.log("caught:", caughtCount);
+        console.log("caught " + caughtCount + " (" + phase + ")");
       }
     }
   }
