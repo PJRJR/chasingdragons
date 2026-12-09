@@ -48,7 +48,13 @@ const FLEE_EASE = 0.3;
 
 // the largest random change to the wander heading per frame, in radians.
 // the turn away from an edge uses this same limit, so it is just as gentle
-const WANDER_TURN = 0.05;
+const WANDER_TURN = 0.03;
+
+// the most the head's heading may turn in one frame, in radians, in each state.
+// turning the heading (instead of blending velocities) means the head never stops or reverses
+const WANDER_HEAD_TURN = 0.025; // gentle curves while wandering
+const FLEE_HEAD_TURN = 0.06; // sharper turns while fleeing
+const SLIP_HEAD_TURN = 0.1; // sharpest turns while slipping away
 
 // how close to an edge the head may get, in pixels, before it starts turning back
 const EDGE_MARGIN = 150;
@@ -113,7 +119,7 @@ const SQUASH_FATTEN = 0.3;
 const DEBUG_BEHAVIOR = false;
 
 // the dragon's length as a share of the window width
-const DRAGON_LENGTH_SHARE = 0.45;
+const DRAGON_LENGTH_SHARE = 0.35;
 
 // how bold the dragon's body is. 1 is the picture's own thickness, 2 is twice as thick.
 // the length stays the same, so only the thickness changes.
@@ -1602,7 +1608,7 @@ function wanderVelocity() {
 // deltaTime is 1 on a normal frame, so multiplying by it keeps the speed
 // the same on fast and slow screens
 function moveHead(desired, deltaTime) {
-  // wandering turns gently, fleeing and slipping turn sharply
+  // wandering changes speed gently, fleeing and slipping change it quickly
   let ease = STEER_EASE;
   if (dragonState === "flee" || slipTimeLeft > 0) {
     ease = FLEE_EASE;
@@ -1615,9 +1621,48 @@ function moveHead(desired, deltaTime) {
     share = 1;
   }
 
-  // close a share of the gap between the current velocity and the desired one
-  headVx = headVx + (desired.x - headVx) * share;
-  headVy = headVy + (desired.y - headVy) * share;
+  // the head's current speed and heading, worked out from its velocity
+  const currentSpeed = Math.sqrt(headVx * headVx + headVy * headVy);
+  let heading = Math.atan2(headVy, headVx);
+
+  // the speed and heading the dragon would like to have
+  const wantedSpeed = Math.sqrt(desired.x * desired.x + desired.y * desired.y);
+  const wantedHeading = Math.atan2(desired.y, desired.x);
+
+  if (currentSpeed < 0.01) {
+    // the head is almost still, so its own heading means nothing: use the wanted one
+    heading = wantedHeading;
+  } else {
+    // the most the heading may turn this frame depends on the state
+    let maxTurn = WANDER_HEAD_TURN;
+    if (slipTimeLeft > 0) {
+      maxTurn = SLIP_HEAD_TURN;
+    } else if (dragonState === "flee") {
+      maxTurn = FLEE_HEAD_TURN;
+    }
+    maxTurn = maxTurn * deltaTime;
+
+    // the short way around, between -PI and PI (same trick as in wanderVelocity)
+    const gap = wantedHeading - heading;
+    let turn = Math.atan2(Math.sin(gap), Math.cos(gap));
+
+    // only turn a little each frame, so the head curves instead of snapping
+    if (turn > maxTurn) {
+      turn = maxTurn;
+    }
+    if (turn < -maxTurn) {
+      turn = -maxTurn;
+    }
+
+    heading = heading + turn;
+  }
+
+  // close a share of the gap between the current speed and the wanted one
+  const newSpeed = currentSpeed + (wantedSpeed - currentSpeed) * share;
+
+  // turn the new heading and speed back into an x and y velocity
+  headVx = Math.cos(heading) * newSpeed;
+  headVy = Math.sin(heading) * newSpeed;
 
   // move the head by its velocity
   headX = headX + headVx * deltaTime;
