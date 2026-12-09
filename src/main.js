@@ -67,6 +67,24 @@ const MIN_FLEE_TIME = 0.8;
 // how long the dragon must wander, in seconds, before it may flee again
 const WANDER_COOLDOWN = 0.4;
 
+// how far inside each edge the head stops, in pixels: half the body's thickness on screen.
+// it is "let" and not "const" because the thickness changes with the window width,
+// so getWallPadding sets it at the start and again on every resize
+let WALL_PADDING = 0;
+
+// how long the dragon slips away after bumping a wall, in seconds
+const SLIP_TIME = 0.4;
+
+// how fast the dragon slips, in pixels per frame
+const SLIP_SPEED = 6;
+
+// the shortest time between two bumps, in seconds
+const BUMP_COOLDOWN = 0.5;
+
+// on a single wall, how much the slip points away from the wall for every 1 along it.
+// less than 1, so the slip is mostly along the wall
+const SLIP_AWAY_AMOUNT = 0.4;
+
 // when true, four circles are drawn around the head to show the distances above,
 // and a dot is drawn on the point the dragon flees from
 const DEBUG_BEHAVIOR = true;
@@ -237,6 +255,19 @@ let dragonState = "wander";
 // how long the dragon has been in its current state, in seconds
 let stateTime = 0;
 
+// how much of the current slip is left, in seconds. 0 or less means not slipping
+let slipTimeLeft = 0;
+
+// the direction of the current slip, as an arrow of length 1
+let slipDirectionX = 0;
+let slipDirectionY = 0;
+
+// whether the head was touching a wall on the last frame
+let wasTouchingWall = false;
+
+// how long since the last bump, in seconds. it starts full, so the first bump is allowed
+let timeSinceBump = BUMP_COOLDOWN;
+
 // how fast the hoop is moving, in pixels per frame. the ticker measures it every frame
 let hoopSpeed = 0;
 
@@ -374,10 +405,12 @@ async function init() {
   // shrink the rope evenly so its length is DRAGON_LENGTH_SHARE of the window.
   // the thickness shrinks by the same amount, then DRAGON_THICKNESS_SCALE makes it bolder
   rope.scale.set(getDragonScale(texture));
+  WALL_PADDING = getWallPadding(texture, rope);
 
   // when the window changes size, resize the dragon to match
   window.addEventListener("resize", () => {
     rope.scale.set(getDragonScale(texture));
+    WALL_PADDING = getWallPadding(texture, rope);
   });
 
   // remember where the mouse is, starting in the middle of the screen
@@ -853,14 +886,10 @@ async function init() {
     headX = hoopPoint.x + directionX * SAFE_RADIUS;
     headY = hoopPoint.y + directionY * SAFE_RADIUS;
 
-    // if that went past the left or right edge, put the head on that edge instead,
-    // then move it up or down the edge until it is SAFE_RADIUS from the hoop again
-    if (headX < 0 || headX > window.innerWidth) {
-      if (headX < 0) {
-        headX = 0;
-      } else {
-        headX = window.innerWidth;
-      }
+    // if that went too close to the left or right edge, clamp the head back inside,
+    // then move it up or down until it is SAFE_RADIUS from the hoop again
+    if (headX < WALL_PADDING || headX > window.innerWidth - WALL_PADDING) {
+      clampHead();
 
       // slide toward the half of the window the hoop is not in, where there is more room
       const slide = slideDistance(headX - hoopPoint.x);
@@ -872,12 +901,8 @@ async function init() {
     }
 
     // the same for the top and bottom edges, sliding left or right
-    if (headY < 0 || headY > window.innerHeight) {
-      if (headY < 0) {
-        headY = 0;
-      } else {
-        headY = window.innerHeight;
-      }
+    if (headY < WALL_PADDING || headY > window.innerHeight - WALL_PADDING) {
+      clampHead();
 
       const slide = slideDistance(headY - hoopPoint.y);
       if (hoopPoint.x < window.innerWidth / 2) {
@@ -888,18 +913,64 @@ async function init() {
     }
   }
 
-  // the head is on an edge, and "gap" is how far the hoop is from that edge.
-  // returns how far along the edge the head must be to sit exactly SAFE_RADIUS
+  // the head is on a wall line (WALL_PADDING inside an edge), and "gap" is how far
+  // the hoop is from that line. returns how far along the line the head must be to sit exactly SAFE_RADIUS
   // from the hoop. this is the Pythagorean theorem: the gap and the slide are the
   // two short sides of a right triangle, and SAFE_RADIUS is the long side
   function slideDistance(gap) {
     const slideSquared = SAFE_RADIUS * SAFE_RADIUS - gap * gap;
 
-    // the hoop is already more than SAFE_RADIUS from the edge, so no slide is needed
+    // the hoop is already more than SAFE_RADIUS from the wall line, so no slide is needed
     if (slideSquared <= 0) {
       return 0;
     }
     return Math.sqrt(slideSquared);
+  }
+
+  // starts a bump only on the frame the head first touches a wall
+  function checkWallBump(deltaSeconds) {
+    timeSinceBump = timeSinceBump + deltaSeconds;
+
+    const normal = wallNormal();
+    const isTouchingWall = normal.x !== 0 || normal.y !== 0;
+
+    if (isTouchingWall && !wasTouchingWall && timeSinceBump >= BUMP_COOLDOWN) {
+      startBump();
+    }
+
+    // remember for the next frame
+    wasTouchingWall = isTouchingWall;
+  }
+
+  // starts the slip timer and picks the one direction used for the whole slip
+  function startBump() {
+    slipTimeLeft = SLIP_TIME;
+    timeSinceBump = 0;
+
+    const normal = wallNormal();
+    let directionX = normal.x;
+    let directionY = normal.y;
+
+    // in a corner both are already set, which points straight out of the corner.
+    // on a single wall one of them is 0, and that is the axis that runs along the wall
+    if (normal.y === 0) {
+      // left or right wall: go up or down, and a little away from the wall
+      directionX = normal.x * SLIP_AWAY_AMOUNT;
+      directionY = slipAlongWall(headY, hoopOnScreen().y, window.innerHeight);
+    } else if (normal.x === 0) {
+      // top or bottom wall: go left or right, and a little away from the wall
+      directionX = slipAlongWall(headX, hoopOnScreen().x, window.innerWidth);
+      directionY = normal.y * SLIP_AWAY_AMOUNT;
+    }
+
+    // make the arrow length 1, so every slip has the same speed
+    const length = Math.sqrt(
+      directionX * directionX + directionY * directionY,
+    );
+    slipDirectionX = directionX / length;
+    slipDirectionY = directionY / length;
+
+    console.log("bump"); // TEMPORARY check
   }
 
   // TEMPORARY debug helper: four thin circles around the head that show the safe, panic,
@@ -973,17 +1044,24 @@ async function init() {
 
     updateDragonState(deltaSeconds);
 
-    // decide where the dragon wants to go, then steer the head that way
+    // decide where the dragon wants to go, then steer the head that way.
+    // a slip takes over from both states until it runs out
     let desired;
-    if (dragonState === "flee") {
+    if (slipTimeLeft > 0) {
+      desired = slipVelocity();
+    } else if (dragonState === "flee") {
       desired = fleeVelocity();
     } else {
       desired = wanderVelocity();
     }
     moveHead(desired, ticker.deltaTime);
+    updateSlip(deltaSeconds);
 
     // after the head has moved, so nothing later in the frame can undo it
     keepHeadOutOfHoop();
+
+    // after the head has its final place for this frame
+    checkWallBump(deltaSeconds);
 
     if (DEBUG_BEHAVIOR) {
       drawBehaviorDebug();
@@ -1108,6 +1186,92 @@ function getDragonScale(texture) {
   return lengthScale * DRAGON_THICKNESS_SCALE;
 }
 
+// returns half the body's thickness on screen, in pixels. the rope is as thick
+// as the picture is tall, shrunk or grown by the rope's scale
+function getWallPadding(texture, rope) {
+  return (texture.height * rope.scale.y) / 2;
+}
+
+// keeps the head at least WALL_PADDING inside every edge of the window
+function clampHead() {
+  if (headX < WALL_PADDING) {
+    headX = WALL_PADDING;
+  }
+  if (headX > window.innerWidth - WALL_PADDING) {
+    headX = window.innerWidth - WALL_PADDING;
+  }
+  if (headY < WALL_PADDING) {
+    headY = WALL_PADDING;
+  }
+  if (headY > window.innerHeight - WALL_PADDING) {
+    headY = window.innerHeight - WALL_PADDING;
+  }
+}
+
+// returns { x, y } pointing away from any wall the head is touching:
+// 1, -1 or 0 on each axis
+function wallNormal() {
+  const normal = { x: 0, y: 0 };
+
+  if (headX <= WALL_PADDING) {
+    normal.x = 1;
+  } else if (headX >= window.innerWidth - WALL_PADDING) {
+    normal.x = -1;
+  }
+
+  if (headY <= WALL_PADDING) {
+    normal.y = 1;
+  } else if (headY >= window.innerHeight - WALL_PADDING) {
+    normal.y = -1;
+  }
+
+  return normal;
+}
+
+// picks which way to slip along a wall: 1 (right or down) or -1 (left or up).
+// head and hoop are positions along the wall, and size is the window's length that way
+function slipAlongWall(head, hoop, size) {
+  // away from the hoop
+  let direction = 1;
+  if (head < hoop) {
+    direction = -1;
+  }
+
+  // how far the head can still go that way before reaching the next wall
+  let room = size - WALL_PADDING - head;
+  if (direction === -1) {
+    room = head - WALL_PADDING;
+  }
+
+  // too close to a corner, so go the other way
+  if (room < EDGE_MARGIN) {
+    direction = -direction;
+  }
+
+  return direction;
+}
+
+// returns the velocity of the current slip, as { x, y }
+function slipVelocity() {
+  return {
+    x: slipDirectionX * SLIP_SPEED,
+    y: slipDirectionY * SLIP_SPEED,
+  };
+}
+
+// counts the slip down, and hands the heading back to the wander when it ends
+function updateSlip(deltaSeconds) {
+  if (slipTimeLeft <= 0) {
+    return;
+  }
+
+  slipTimeLeft = slipTimeLeft - deltaSeconds;
+
+  if (slipTimeLeft <= 0) {
+    wanderAngle = Math.atan2(headVy, headVx);
+  }
+}
+
 // switches the dragon to a new state. does nothing if it is already in that state,
 // so it is safe to call every frame
 function setDragonState(newState) {
@@ -1176,9 +1340,9 @@ function wanderVelocity() {
 // deltaTime is 1 on a normal frame, so multiplying by it keeps the speed
 // the same on fast and slow screens
 function moveHead(desired, deltaTime) {
-  // wandering turns gently, fleeing turns sharply
+  // wandering turns gently, fleeing and slipping turn sharply
   let ease = STEER_EASE;
-  if (dragonState === "flee") {
+  if (dragonState === "flee" || slipTimeLeft > 0) {
     ease = FLEE_EASE;
   }
 
@@ -1198,18 +1362,7 @@ function moveHead(desired, deltaTime) {
   headY = headY + headVy * deltaTime;
 
   // last guard: never let the head leave the window
-  if (headX < 0) {
-    headX = 0;
-  }
-  if (headX > window.innerWidth) {
-    headX = window.innerWidth;
-  }
-  if (headY < 0) {
-    headY = 0;
-  }
-  if (headY > window.innerHeight) {
-    headY = window.innerHeight;
-  }
+  clampHead();
 }
 
 // each point sits exactly one spacing behind the point ahead of it
