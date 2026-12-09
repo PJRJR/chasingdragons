@@ -120,6 +120,20 @@ const DRAGON_LENGTH_SHARE = 0.45;
 // the final art is already thick, so it stays at 1
 const DRAGON_THICKNESS_SCALE = 1.0;
 
+// the head picture's height as a multiple of the body's thickness on screen
+const HEAD_SIZE_SHARE = 1.25;
+
+// the point of the head picture that sits on the neck, as shares of its width and height
+const HEAD_ANCHOR_X = 0.45;
+const HEAD_ANCHOR_Y = 0.57;
+
+// radians added to the head's angle, because the face points slightly down in the picture
+const HEAD_ROTATION_OFFSET = -0.6;
+
+// which body point the head looks back along to find its angle.
+// the points are only about 16 px apart, so point 1 alone gives a jittery angle
+const HEAD_ANGLE_POINT = 3;
+
 // size and color of the floor the scales land on
 const FLOOR_THICKNESS = 20;
 const FLOOR_COLOR = 0x555555;
@@ -532,6 +546,20 @@ async function init() {
   // the rope bends the picture along our points
   const rope = new MeshRope({ texture, points });
   app.stage.addChild(rope);
+
+  // the head is a separate picture. it is added right after the rope, so it draws
+  // above the body and below everything added later (floor, scales, score, net)
+  const headTexture = await Assets.load(
+    "/assets/images/chasingdragons-head.png",
+  );
+  const head = new Sprite(headTexture);
+  head.anchor.set(HEAD_ANCHOR_X, HEAD_ANCHOR_Y);
+
+  // the body picture was mirrored, so the head is mirrored once too, by a negative x scale.
+  // this sign never changes during play, so the head is never flipped on its own
+  const headMirror = -1;
+  head.scale.x = headMirror;
+  app.stage.addChild(head);
 
   // shrink the rope evenly so its length is DRAGON_LENGTH_SHARE of the window.
   // the thickness shrinks by the same amount, then DRAGON_THICKNESS_SCALE makes it bolder
@@ -1089,6 +1117,29 @@ async function init() {
     rope.scale.set(newScale);
   }
 
+  // puts the head picture on the neck, turns it to face along the body, and sizes it
+  function updateHead() {
+    // the drawn head is where point 0 sits on screen, so the neck always meets the body
+    head.x = drawnHeadX;
+    head.y = drawnHeadY;
+
+    // the angle from a point a little way down the body up to the neck.
+    // the rope's scale is the same in x and y, so rope units give the same angle as screen pixels
+    const back = points[HEAD_ANGLE_POINT];
+    const front = points[0];
+    const angle = Math.atan2(front.y - back.y, front.x - back.x);
+    // the mirrored head faces left at rotation 0, so subtract pi (half a turn)
+    // to turn it exactly the way the rope turns. the angle is set fresh every frame
+    // and never eased, so a jump of a full turn when atan2 wraps looks the same on screen
+    head.rotation = angle - Math.PI + HEAD_ROTATION_OFFSET;
+
+    // the body's thickness on screen right now, squash included. the size is always
+    // positive; headMirror only adds the mirror's minus sign to x
+    const bodyThickness = Math.abs(texture.height * rope.scale.y);
+    const headScale = (bodyThickness * HEAD_SIZE_SHARE) / headTexture.height;
+    head.scale.set(headMirror * headScale, headScale);
+  }
+
   // starts the slip timer and picks the one direction used for the whole slip
   function startBump() {
     slipTimeLeft = SLIP_TIME;
@@ -1255,6 +1306,9 @@ async function init() {
 
     // after the follow step, so it rounds off the corners that step just made
     smoothBodyPoints(points);
+
+    // after the body and its scale are final for this frame, so the head sits on the neck
+    updateHead();
 
     // after the body has moved, so a new scale starts where the dragon is drawn now
     updateShedding(deltaSeconds);
