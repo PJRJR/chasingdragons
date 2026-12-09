@@ -19,8 +19,21 @@ const Engine = Matter.Engine;
 const Bodies = Matter.Bodies;
 const Composite = Matter.Composite;
 
-// how many joints the bendable body has
-const POINT_COUNT = 20;
+// how many joints the bendable body has. more joints make rounder bends
+const BODY_POINT_COUNT = 40;
+
+// how much each middle joint is pulled toward the average of its two neighbors each frame
+// (0 = off, 1 = it sits exactly on that average). this rounds off sharp corners
+const BODY_SMOOTHING = 0.5;
+
+// the share of the gap the drawn head closes each frame (0 = never moves, 1 = follows at once).
+// the body hangs from the drawn head, so a one-frame jump in the real head is spread out
+const BODY_HEAD_EASE = 0.35;
+
+// the share of the picture's width the joints cover from head to tail.
+// it is 0.95 because the body used to have 20 joints, which is 19 gaps of 1/20 of the width.
+// keeping it here means changing BODY_POINT_COUNT does not change the body's length
+const BODY_LENGTH_IN_PICTURE = 0.95;
 
 // how fast the dragon wanders, in pixels per frame
 const WANDER_SPEED = 2.5;
@@ -103,8 +116,9 @@ const DEBUG_BEHAVIOR = true;
 const DRAGON_LENGTH_SHARE = 0.45;
 
 // how bold the dragon's body is. 1 is the picture's own thickness, 2 is twice as thick.
-// the length stays the same, so only the thickness changes
-const DRAGON_THICKNESS_SCALE = 1.5;
+// the length stays the same, so only the thickness changes.
+// the final art is already thick, so it stays at 1
+const DRAGON_THICKNESS_SCALE = 1.0;
 
 // size and color of the floor the scales land on
 const FLOOR_THICKNESS = 20;
@@ -127,10 +141,11 @@ const SHED_MAX_TIME = 1.2;
 // the last is the second-to-last point, because a scale can start anywhere
 // between the chosen point and the next one
 const SHED_FIRST_POINT = 1;
-const SHED_LAST_POINT = POINT_COUNT - 2;
+const SHED_LAST_POINT = BODY_POINT_COUNT - 2;
 
-// the next scale's point must be more than this many points from the last one used
-const SHED_MIN_SPREAD = 6;
+// the next scale's point must be more than this many points from the last one used.
+// it is 12 because the points are now half as far apart, so this is the same distance along the body
+const SHED_MIN_SPREAD = 12;
 
 // no more scales are shed while this many already exist
 const MAX_SCALES = 20;
@@ -486,9 +501,10 @@ async function init() {
   console.log("Matter.js loaded, version", Matter.version);
   console.log("Howler loaded, Howl is a function:", typeof Howl === "function");
 
-  // load the sample snake picture before building the rope
+  // load the final body picture before building the rope. it is the mirrored copy,
+  // so the neck is on the left (the head end, point 0) and the tail is on the right
   const texture = await Assets.load(
-    "/assets/images/chasingdragons-body-test.png",
+    "/assets/images/chasingdragons-body-mirrored.png",
   );
 
   // spread the points so the whole picture fits along the rope without stretching.
@@ -496,13 +512,22 @@ async function init() {
   // getDragonScale makes the whole rope bigger by DRAGON_THICKNESS_SCALE to thicken it,
   // which would also make it longer. dividing the spacing by the same number
   // moves the points closer together, so the length on screen stays the same
-  const spacing = texture.width / POINT_COUNT / DRAGON_THICKNESS_SCALE;
+  // there is one fewer gap than there are points, so divide by BODY_POINT_COUNT - 1
+  const spacing =
+    (texture.width * BODY_LENGTH_IN_PICTURE) /
+    (BODY_POINT_COUNT - 1) /
+    DRAGON_THICKNESS_SCALE;
 
   // start every point in a straight line, one spacing apart
   const points = [];
-  for (let i = 0; i < POINT_COUNT; i++) {
+  for (let i = 0; i < BODY_POINT_COUNT; i++) {
     points.push(new Point(i * spacing, 0));
   }
+
+  // where the head is drawn, in screen pixels. it trails the real head (headX, headY),
+  // which the behavior code keeps using. it starts on the real head
+  let drawnHeadX = headX;
+  let drawnHeadY = headY;
 
   // the rope bends the picture along our points
   const rope = new MeshRope({ texture, points });
@@ -1215,10 +1240,21 @@ async function init() {
     setRopeScale(normalScale * (1 + SQUASH_FATTEN * squash.amount));
     const squashedSpacing = spacing * (1 - SQUASH_SHORTEN * squash.amount);
 
-    // the points live inside the scaled rope, so convert the head from screen pixels into rope units
-    points[0].x = headX / rope.scale.x;
-    points[0].y = headY / rope.scale.y;
+    // the drawn head closes a share of the gap to the real head, never more than all of it
+    let headShare = BODY_HEAD_EASE * ticker.deltaTime;
+    if (headShare > 1) {
+      headShare = 1;
+    }
+    drawnHeadX = drawnHeadX + (headX - drawnHeadX) * headShare;
+    drawnHeadY = drawnHeadY + (headY - drawnHeadY) * headShare;
+
+    // the points live inside the scaled rope, so convert the drawn head from screen pixels into rope units
+    points[0].x = drawnHeadX / rope.scale.x;
+    points[0].y = drawnHeadY / rope.scale.y;
     pullBodyBehindHead(points, squashedSpacing);
+
+    // after the follow step, so it rounds off the corners that step just made
+    smoothBodyPoints(points);
 
     // after the body has moved, so a new scale starts where the dragon is drawn now
     updateShedding(deltaSeconds);
@@ -1544,6 +1580,32 @@ function pullBodyBehindHead(points, spacing) {
     // place the follower one spacing away from the leader, along that same direction
     follower.x = leader.x + Math.cos(angle) * spacing;
     follower.y = leader.y + Math.sin(angle) * spacing;
+  }
+}
+
+// rounds off the bends: each middle point moves part of the way toward the middle
+// of its two neighbors. the head (first) and tail (last) are not touched.
+// every new position is worked out from a copy of the old positions, so the order
+// the points are visited in does not matter
+function smoothBodyPoints(points) {
+  // copy where every point is right now, before any of them moves
+  const oldPositions = [];
+  for (let i = 0; i < points.length; i++) {
+    oldPositions.push({ x: points[i].x, y: points[i].y });
+  }
+
+  for (let i = 1; i < points.length - 1; i++) {
+    const before = oldPositions[i - 1];
+    const after = oldPositions[i + 1];
+    const current = oldPositions[i];
+
+    // the spot halfway between the two neighbors, as they were before this frame's smoothing
+    const averageX = (before.x + after.x) / 2;
+    const averageY = (before.y + after.y) / 2;
+
+    // move BODY_SMOOTHING of the way there. 0 stays put, 1 lands on the average
+    points[i].x = current.x + (averageX - current.x) * BODY_SMOOTHING;
+    points[i].y = current.y + (averageY - current.y) * BODY_SMOOTHING;
   }
 }
 
