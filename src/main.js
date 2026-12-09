@@ -7,6 +7,7 @@ import {
   MeshRope,
   Point,
   Sprite,
+  Text,
   VERSION,
 } from "pixi.js";
 import gsap from "gsap";
@@ -117,6 +118,18 @@ const SCALE_COLOR = 0x00a86b;
 const SCALE_OUTLINE_COLOR = 0xffffff;
 const SCALE_OUTLINE_WIDTH = 1;
 
+// how many points one jade scale is worth
+const JADE_POINTS = 1;
+
+// how tall the score's letters are, in pixels
+const SCORE_SIZE = 32;
+
+// the gap between the score and the top and right edges of the window, in pixels
+const SCORE_MARGIN = 24;
+
+// the score's color, the same jade as the scales
+const SCORE_COLOR = 0x00a86b;
+
 // how long a scale lies on the floor before it starts to fade, in seconds
 const SCALE_REST_TIME = 0.5;
 
@@ -189,8 +202,8 @@ let isSweeping = false;
 // when the last swing ended, in seconds since the page opened
 let lastSwingEndTime = 0;
 
-// how many scales the net has caught so far
-let caughtCount = 0;
+// the points the player has earned so far
+let score = 0;
 
 // how long the dragon has been fleeing since it last shed, in seconds
 let shedTimer = 0;
@@ -247,6 +260,10 @@ class Scale {
   constructor(x, y, engine, layer, floorTop) {
     // where the top of the floor is, so the scale can tell when it has landed
     this.floorTop = floorTop;
+
+    // what catching this scale is worth. each scale keeps its own value,
+    // so a different kind of scale could be worth more
+    this.points = JADE_POINTS;
 
     // a scale goes "falling", then "resting", then "fading".
     // phaseTime is how long it has been in the current phase, in seconds
@@ -408,6 +425,36 @@ async function init() {
   // so scales always draw between the two, however late they are made
   const scaleLayer = new Container();
   app.stage.addChild(scaleLayer);
+
+  // the score tally. added after scaleLayer and before the net,
+  // so it draws over the scales and under the net
+  const scoreText = new Text({
+    text: String(score),
+    style: { fontSize: SCORE_SIZE, fill: SCORE_COLOR },
+  });
+
+  // (1, 0) is the top right corner of the text, so its x and y mean that corner.
+  // a longer number then grows to the left and stays on screen
+  scoreText.anchor.set(1, 0);
+  app.stage.addChild(scoreText);
+
+  // puts the score in the top right corner of the canvas
+  function placeScore() {
+    scoreText.x = app.screen.width - SCORE_MARGIN;
+    scoreText.y = SCORE_MARGIN;
+  }
+
+  placeScore();
+
+  // the renderer says "resize" after the canvas has its new size. the window's own
+  // resize event comes too early, because Pixi resizes the canvas a frame later
+  app.renderer.on("resize", placeScore);
+
+  // adds to the score and shows the new number
+  function addPoints(points) {
+    score = score + points;
+    scoreText.text = String(score);
+  }
 
   // picks a random body point that is not close to the one used last time
   function pickShedPoint() {
@@ -670,13 +717,10 @@ async function init() {
       const ellipseValue = shareX * shareX + shareY * shareY;
 
       if (ellipseValue <= 1) {
-        // any phase can be caught. read it before removing, because afterwards
+        // any phase can be caught. score it before removing, because afterwards
         // scales[i] is no longer this scale
-        const phase = scales[i].phase;
+        addPoints(scales[i].points);
         removeScale(i);
-
-        caughtCount = caughtCount + 1;
-        console.log("caught " + caughtCount + " (" + phase + ")");
       }
     }
   }
