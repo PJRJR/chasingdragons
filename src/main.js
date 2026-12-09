@@ -85,6 +85,16 @@ const BUMP_COOLDOWN = 0.5;
 // less than 1, so the slip is mostly along the wall
 const SLIP_AWAY_AMOUNT = 0.4;
 
+// how long the dragon squashes when it bumps a wall: this long in, then this long back out,
+// all together, in seconds
+const SQUASH_TIME = 0.25;
+
+// the share of the point spacing lost at full squash (0.4 = 40% closer together)
+const SQUASH_SHORTEN = 0.4;
+
+// the share of thickness gained at full squash (0.3 = 30% thicker)
+const SQUASH_FATTEN = 0.3;
+
 // when true, four circles are drawn around the head to show the distances above,
 // and a dot is drawn on the point the dragon flees from
 const DEBUG_BEHAVIOR = true;
@@ -271,6 +281,10 @@ let timeSinceBump = BUMP_COOLDOWN;
 // how fast the hoop is moving, in pixels per frame. the ticker measures it every frame
 let hoopSpeed = 0;
 
+// how much the dragon is squashed right now: 0 is its normal shape, 1 is full squash.
+// it is an object so GSAP has a property to tween
+const squash = { amount: 0 };
+
 // the wake sound. making the Howl starts loading the file right away,
 // but nothing is heard until play() is called
 const wakeSound = new Howl({
@@ -404,12 +418,16 @@ async function init() {
 
   // shrink the rope evenly so its length is DRAGON_LENGTH_SHARE of the window.
   // the thickness shrinks by the same amount, then DRAGON_THICKNESS_SCALE makes it bolder
-  rope.scale.set(getDragonScale(texture));
+  // normalScale is the rope's scale with no squash. it is stored so the squash always
+  // starts from it, and the dragon cannot grow a little more with every bump
+  let normalScale = getDragonScale(texture);
+  rope.scale.set(normalScale);
   WALL_PADDING = getWallPadding(texture, rope);
 
   // when the window changes size, resize the dragon to match
   window.addEventListener("resize", () => {
-    rope.scale.set(getDragonScale(texture));
+    normalScale = getDragonScale(texture);
+    rope.scale.set(normalScale);
     WALL_PADDING = getWallPadding(texture, rope);
   });
 
@@ -942,6 +960,17 @@ async function init() {
     wasTouchingWall = isTouchingWall;
   }
 
+  // changes the rope's scale without moving the body on screen. the points are measured
+  // in rope units, so a new scale would shift them. converting each point to screen
+  // pixels with the old scale and back with the new one keeps it where it was drawn
+  function setRopeScale(newScale) {
+    for (let i = 0; i < points.length; i++) {
+      points[i].x = (points[i].x * rope.scale.x) / newScale;
+      points[i].y = (points[i].y * rope.scale.y) / newScale;
+    }
+    rope.scale.set(newScale);
+  }
+
   // starts the slip timer and picks the one direction used for the whole slip
   function startBump() {
     slipTimeLeft = SLIP_TIME;
@@ -970,7 +999,18 @@ async function init() {
     slipDirectionX = directionX / length;
     slipDirectionY = directionY / length;
 
-    console.log("bump"); // TEMPORARY check
+    // start the squash again from nothing: stop one that is still running,
+    // go to 0, then up to 1 and back to 0. yoyo plays the tween backwards after it ends,
+    // so each half takes half of SQUASH_TIME
+    gsap.killTweensOf(squash);
+    squash.amount = 0;
+    gsap.to(squash, {
+      amount: 1,
+      duration: SQUASH_TIME / 2,
+      ease: "power2.out",
+      repeat: 1,
+      yoyo: true,
+    });
   }
 
   // TEMPORARY debug helper: four thin circles around the head that show the safe, panic,
@@ -1067,10 +1107,15 @@ async function init() {
       drawBehaviorDebug();
     }
 
+    // the squash always starts from the stored normal values, never from last frame's.
+    // thicker means a bigger rope scale, the same way DRAGON_THICKNESS_SCALE works
+    setRopeScale(normalScale * (1 + SQUASH_FATTEN * squash.amount));
+    const squashedSpacing = spacing * (1 - SQUASH_SHORTEN * squash.amount);
+
     // the points live inside the scaled rope, so convert the head from screen pixels into rope units
     points[0].x = headX / rope.scale.x;
     points[0].y = headY / rope.scale.y;
-    pullBodyBehindHead(points, spacing);
+    pullBodyBehindHead(points, squashedSpacing);
 
     // after the body has moved, so a new scale starts where the dragon is drawn now
     updateShedding(deltaSeconds);
