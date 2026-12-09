@@ -103,7 +103,7 @@ const SLIP_AWAY_AMOUNT = 0.4;
 const SQUASH_TIME = 0.25;
 
 // the share of the point spacing lost at full squash (0.4 = 40% closer together)
-const SQUASH_SHORTEN = 0.4;
+const SQUASH_SHORTEN = 0.23;
 
 // the share of thickness gained at full squash (0.3 = 30% thicker)
 const SQUASH_FATTEN = 0.3;
