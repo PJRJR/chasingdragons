@@ -77,12 +77,52 @@ const DRAGON_LENGTH_SHARE = 0.45;
 // the length stays the same, so only the thickness changes
 const DRAGON_THICKNESS_SCALE = 1.5;
 
-// size and colors of the physics test shapes
+// size and color of the floor the scales land on
 const FLOOR_THICKNESS = 20;
 const FLOOR_COLOR = 0x555555;
-const CIRCLE_RADIUS = 30;
-const CIRCLE_COLOR = 0xffcc00;
-const DOT_COLOR = 0x222222;
+
+// how big a scale is, in pixels from its middle to its edge
+const SCALE_RADIUS = 14;
+
+// how bouncy a scale is when it lands (0 = no bounce, 1 = full bounce)
+const SCALE_BOUNCE = 0.3;
+
+// Matter's frictionAir: air resistance, so scales drift down slowly enough to catch
+const SCALE_AIR_DRAG = 0.03;
+
+// the shortest and longest wait between two shed scales, in seconds
+const SHED_MIN_TIME = 0.1;
+const SHED_MAX_TIME = 1.2;
+
+// the first and last body points that can shed (point 0 is the head).
+// the last is the second-to-last point, because a scale can start anywhere
+// between the chosen point and the next one
+const SHED_FIRST_POINT = 1;
+const SHED_LAST_POINT = POINT_COUNT - 2;
+
+// the next scale's point must be more than this many points from the last one used
+const SHED_MIN_SPREAD = 6;
+
+// no more scales are shed while this many already exist
+const MAX_SCALES = 20;
+
+// how hard a scale is flicked off the body, in pixels per physics step:
+// the fastest it may start left or right, and the slowest and fastest it may start upward
+const SHED_FLICK_X = 4;
+const SHED_FLICK_UP_MIN = 1;
+const SHED_FLICK_UP = 6;
+
+// placeholder look for a scale until the art is ready
+const SCALE_COLOR = 0x00a86b;
+const SCALE_OUTLINE_COLOR = 0xffffff;
+const SCALE_OUTLINE_WIDTH = 1;
+
+// how much time one physics step covers, in milliseconds (60 steps per second)
+const PHYSICS_STEP_MS = 1000 / 60;
+
+// a step counts as full when it is this close, in milliseconds.
+// screen frames are never timed exactly, so a 16.6 ms frame should still count
+const PHYSICS_STEP_TOLERANCE_MS = 1;
 
 // the tip of the net's handle, measured in pixels on the net picture (700 x 850).
 // it is the lowest opaque pixel of the PNG. the handle is angled, so this is
@@ -135,8 +175,20 @@ let isSweeping = false;
 // when the last swing ended, in seconds since the page opened
 let lastSwingEndTime = 0;
 
-// how many circles the net has caught so far
+// how many scales the net has caught so far
 let caughtCount = 0;
+
+// how long the dragon has been fleeing since it last shed, in seconds
+let shedTimer = 0;
+
+// how long shedTimer must get before the next scale, in seconds
+let nextShedGap = randomShedGap();
+
+// the body point the last scale came from. -1 means nothing has been shed yet
+let lastShedPoint = -1;
+
+// time that has passed but has not been given to the physics yet, in milliseconds
+let unsteppedTime = 0;
 
 // false until the first click, then true for the rest of the visit
 let hasWoken = false;
@@ -176,21 +228,24 @@ const wakeSound = new Howl({
   },
 });
 
-// one falling circle: a Matter body does the physics, a Pixi shape does the drawing
-class FallingCircle {
-  constructor(x, y, radius, engine, stage) {
-    // the physics body; restitution is bounciness (0 = no bounce, 1 = full bounce)
-    this.body = Bodies.circle(x, y, radius, { restitution: 0.6 });
+// one jade scale: a Matter body does the physics, a Pixi shape does the drawing
+class Scale {
+  constructor(x, y, engine, layer) {
+    // the physics body. bodies that share the same negative group never collide
+    // with each other, but they still collide with everything else, like the floor
+    this.body = Bodies.circle(x, y, SCALE_RADIUS, {
+      restitution: SCALE_BOUNCE,
+      frictionAir: SCALE_AIR_DRAG,
+      collisionFilter: { group: -1 },
+    });
     Composite.add(engine.world, this.body);
 
-    // the picture: a circle drawn around (0, 0) so it spins around its own center,
-    // plus a small dark dot near the edge so we can see it rotate
+    // the picture: a circle drawn around (0, 0) so it spins around its own center
     this.shape = new Graphics()
-      .circle(0, 0, radius)
-      .fill(CIRCLE_COLOR)
-      .circle(radius * 0.6, 0, radius * 0.2)
-      .fill(DOT_COLOR);
-    stage.addChild(this.shape);
+      .circle(0, 0, SCALE_RADIUS)
+      .fill(SCALE_COLOR)
+      .stroke({ width: SCALE_OUTLINE_WIDTH, color: SCALE_OUTLINE_COLOR });
+    layer.addChild(this.shape);
 
     // put the picture on the body right away, before the first frame
     this.update();
@@ -287,31 +342,152 @@ async function init() {
   floorShape.y = floorBody.position.y;
   app.stage.addChild(floorShape);
 
-  // every falling circle, so the ticker can update them all
-  const fallingCircles = [];
+  // every scale, so the ticker can update them all
+  const scales = [];
 
-  // drop one circle at the start, from the top middle
-  fallingCircles.push(
-    new FallingCircle(
-      app.screen.width / 2,
-      0,
-      CIRCLE_RADIUS,
-      engine,
-      app.stage,
-    ),
-  );
+  // holds every scale's picture. it is added after the dragon and before the net,
+  // so scales always draw between the two, however late they are made
+  const scaleLayer = new Container();
+  app.stage.addChild(scaleLayer);
 
-  // TEMPORARY test helper: pressing the D key drops another circle from the top at the mouse's x.
-  // remove this once real scales are added
+  // picks a random body point that is not close to the one used last time
+  function pickShedPoint() {
+    // list every point that is allowed, then pick one from the list
+    const allowed = [];
+    for (let i = SHED_FIRST_POINT; i <= SHED_LAST_POINT; i++) {
+      const isTooClose =
+        lastShedPoint !== -1 && Math.abs(i - lastShedPoint) <= SHED_MIN_SPREAD;
+
+      if (!isTooClose) {
+        allowed.push(i);
+      }
+    }
+
+    return allowed[Math.floor(Math.random() * allowed.length)];
+  }
+
+  // returns a random spot on the body, in screen pixels, between this point and the next
+  function randomSpotOnBody(index) {
+    // the points are measured inside the scaled rope, so convert to screen pixels
+    const start = rope.toGlobal(points[index]);
+    const end = rope.toGlobal(points[index + 1]);
+
+    // the arrow from this point to the next one, and its length
+    const dx = end.x - start.x;
+    const dy = end.y - start.y;
+    const length = Math.sqrt(dx * dx + dy * dy);
+
+    // go a random share of the way along that arrow
+    const along = Math.random();
+    let x = start.x + dx * along;
+    let y = start.y + dy * along;
+
+    // the rope is as thick as the picture is tall, shrunk or grown by the rope's scale
+    const halfThickness = (texture.height * rope.scale.y) / 2;
+    const across = (Math.random() * 2 - 1) * halfThickness;
+
+    // swapping dx and dy and making one negative turns the arrow a quarter turn,
+    // so it points across the body. dividing by the length makes it length 1
+    if (length > 0) {
+      x = x + (-dy / length) * across;
+      y = y + (dx / length) * across;
+    }
+
+    return { x: x, y: y };
+  }
+
+  // makes one scale at a random spot on the body, unless there are already enough
+  function shedScale() {
+    if (scales.length >= MAX_SCALES) {
+      return;
+    }
+
+    const index = pickShedPoint();
+    lastShedPoint = index;
+
+    // TEMPORARY: shows which point shed. remove this once shedding is tuned
+    console.log("shed from point", index);
+
+    const spot = randomSpotOnBody(index);
+
+    // the lowest a scale may start: resting on top of the floor, not inside it
+    const floorTop = floorBody.position.y - FLOOR_THICKNESS / 2;
+    const lowestY = floorTop - SCALE_RADIUS;
+    const startY = Math.min(spot.y, lowestY);
+
+    const scale = new Scale(spot.x, startY, engine, scaleLayer);
+
+    // flick it off the body. Math.random() * 2 - 1 is between -1 and 1,
+    // so the sideways speed can go either way
+    const flickX = (Math.random() * 2 - 1) * SHED_FLICK_X;
+    const flickUp =
+      SHED_FLICK_UP_MIN + Math.random() * (SHED_FLICK_UP - SHED_FLICK_UP_MIN);
+
+    // y grows downward on screen, so an upward speed is negative
+    Matter.Body.setVelocity(scale.body, { x: flickX, y: -flickUp });
+
+    scales.push(scale);
+  }
+
+  // sheds a scale every so often, but only while the dragon is fleeing
+  function updateShedding(deltaSeconds) {
+    if (dragonState !== "flee") {
+      return;
+    }
+
+    shedTimer = shedTimer + deltaSeconds;
+
+    if (shedTimer > nextShedGap) {
+      shedScale();
+      shedTimer = 0;
+      nextShedGap = randomShedGap();
+    }
+  }
+
+  // takes one scale out of the physics world, the screen, and the array
+  function removeScale(index) {
+    const scale = scales[index];
+    Composite.remove(engine.world, scale.body);
+    scale.shape.destroy();
+    scales.splice(index, 1);
+  }
+
+  // removes every scale that is completely past the left, right, or bottom edge
+  function removeLostScales() {
+    // go from the end to the start, so removing one does not shift the ones still to check
+    for (let i = scales.length - 1; i >= 0; i--) {
+      const position = scales[i].body.position;
+
+      if (
+        position.x < -SCALE_RADIUS ||
+        position.x > app.screen.width + SCALE_RADIUS ||
+        position.y > app.screen.height + SCALE_RADIUS
+      ) {
+        removeScale(i);
+      }
+    }
+  }
+
+  // moves the physics forward in steps of a fixed size. screens refresh at different
+  // rates, so the frame times are added up and one step is taken per full step of time
+  function updatePhysics(deltaMS) {
+    unsteppedTime = unsteppedTime + deltaMS;
+
+    while (unsteppedTime >= PHYSICS_STEP_MS - PHYSICS_STEP_TOLERANCE_MS) {
+      Engine.update(engine, PHYSICS_STEP_MS);
+      unsteppedTime = unsteppedTime - PHYSICS_STEP_MS;
+    }
+  }
+
+  // TEMPORARY test helper: pressing the D key drops a scale from the top at the mouse's x.
+  // remove this once shedding is tuned
   window.addEventListener("keydown", (event) => {
     if (event.key === "d" || event.key === "D") {
-      fallingCircles.push(
-        new FallingCircle(mouse.x, 0, CIRCLE_RADIUS, engine, app.stage),
-      );
+      scales.push(new Scale(mouse.x, 0, engine, scaleLayer));
     }
   });
 
-  // TEMPORARY test helper: pressing the P key pauses and resumes the physics, so circles
+  // TEMPORARY test helper: pressing the P key pauses and resumes the physics, so scales
   // can be frozen in the air while the net is lined up. remove this once catching is tuned
   let isPhysicsPaused = false;
   window.addEventListener("keydown", (event) => {
@@ -407,35 +583,30 @@ async function init() {
     hoop.addChild(hoopOutline);
   }
 
-  // removes every falling circle that is touching the oval catch zone right now
+  // removes every scale that is touching the oval catch zone right now
   function checkCatches() {
-    // the falling circle's radius is in screen pixels, but the oval is in picture pixels.
+    // the scale's radius is in screen pixels, but the oval is in picture pixels.
     // dividing by the net's scale turns the screen size into picture size
-    const circleRadiusInHoopSpace = CIRCLE_RADIUS / net.scale.x;
+    const scaleRadiusInHoopSpace = SCALE_RADIUS / net.scale.x;
 
-    // grow the oval by the circle's radius, so touching the edge counts as a catch
-    const radiusX = HOOP_RADIUS_X + circleRadiusInHoopSpace;
-    const radiusY = HOOP_RADIUS_Y + circleRadiusInHoopSpace;
+    // grow the oval by the scale's radius, so touching the edge counts as a catch
+    const radiusX = HOOP_RADIUS_X + scaleRadiusInHoopSpace;
+    const radiusY = HOOP_RADIUS_Y + scaleRadiusInHoopSpace;
 
-    // go from the last circle to the first, so removing one does not shift the ones still to check
-    for (let i = fallingCircles.length - 1; i >= 0; i--) {
-      const circle = fallingCircles[i];
-
-      // where the circle is as seen from the marker: (0, 0) is the middle of the oval,
+    // go from the last scale to the first, so removing one does not shift the ones still to check
+    for (let i = scales.length - 1; i >= 0; i--) {
+      // where the scale is as seen from the marker: (0, 0) is the middle of the oval,
       // x runs across the oval and y runs along it, however the net is turned
-      const local = hoop.toLocal(circle.body.position);
+      const local = hoop.toLocal(scales[i].body.position);
 
-      // the ellipse test: how far out the circle is on each axis, as a share of that axis's radius.
+      // the ellipse test: how far out the scale is on each axis, as a share of that axis's radius.
       // squared and added together, 1 means exactly on the edge and less than 1 means inside
       const shareX = local.x / radiusX;
       const shareY = local.y / radiusY;
       const ellipseValue = shareX * shareX + shareY * shareY;
 
       if (ellipseValue <= 1) {
-        // caught: take the body out of the physics world, delete the picture, and forget the circle
-        Composite.remove(engine.world, circle.body);
-        circle.shape.destroy();
-        fallingCircles.splice(i, 1);
+        removeScale(i);
 
         caughtCount = caughtCount + 1;
         console.log("caught:", caughtCount);
@@ -712,17 +883,26 @@ async function init() {
     points[0].y = headY / rope.scale.y;
     pullBodyBehindHead(points, spacing);
 
-    // move the physics world forward by one frame's worth of time (in milliseconds).
+    // after the body has moved, so a new scale starts where the dragon is drawn now
+    updateShedding(deltaSeconds);
+
     // skipped while paused, so every body stays frozen where it is
     if (!isPhysicsPaused) {
-      Engine.update(engine, 1000 / 60);
+      updatePhysics(ticker.deltaMS);
     }
 
     // then make every picture match its body
-    for (let i = 0; i < fallingCircles.length; i++) {
-      fallingCircles[i].update();
+    for (let i = 0; i < scales.length; i++) {
+      scales[i].update();
     }
+
+    removeLostScales();
   });
+}
+
+// returns a random wait between SHED_MIN_TIME and SHED_MAX_TIME, in seconds
+function randomShedGap() {
+  return SHED_MIN_TIME + Math.random() * (SHED_MAX_TIME - SHED_MIN_TIME);
 }
 
 // plays the wake sound the first time it is called, and does nothing every time after
