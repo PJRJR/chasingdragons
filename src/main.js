@@ -110,7 +110,7 @@ const SQUASH_FATTEN = 0.3;
 
 // when true, four circles are drawn around the head to show the distances above,
 // and a dot is drawn on the point the dragon flees from
-const DEBUG_BEHAVIOR = true;
+const DEBUG_BEHAVIOR = false;
 
 // the dragon's length as a share of the window width
 const DRAGON_LENGTH_SHARE = 0.45;
@@ -170,10 +170,9 @@ const SHED_FLICK_X = 4;
 const SHED_FLICK_UP_MIN = 1;
 const SHED_FLICK_UP = 6;
 
-// placeholder look for a scale until the art is ready
-const SCALE_COLOR = 0x00a86b;
-const SCALE_OUTLINE_COLOR = 0xffffff;
-const SCALE_OUTLINE_WIDTH = 1;
+// how wide and tall the scale picture is drawn, in pixels.
+// it is a bit bigger than the physics circle (SCALE_RADIUS * 2) so the art's points stick out past it
+const SCALE_DRAW_SIZE = 40;
 
 // how many points one jade scale is worth
 const JADE_POINTS = 1;
@@ -228,7 +227,7 @@ const HOOP_RADIUS_Y = 160;
 const HOOP_TILT_DEGREES = 13;
 
 // when true, an outline of the catch zone is drawn on the net so the numbers above can be tuned
-const DEBUG_HOOP = true;
+const DEBUG_HOOP = false;
 
 // the net's height as a share of the window height
 const NET_HEIGHT_SHARE = 0.15;
@@ -411,9 +410,9 @@ const ambientSound = new Howl({
   },
 });
 
-// one jade scale: a Matter body does the physics, a Pixi shape does the drawing
+// one jade scale: a Matter body does the physics, a Pixi sprite does the drawing
 class Scale {
-  constructor(x, y, engine, layer, floorTop) {
+  constructor(x, y, engine, layer, floorTop, texture) {
     // where the top of the floor is, so the scale can tell when it has landed
     this.floorTop = floorTop;
 
@@ -438,11 +437,12 @@ class Scale {
     });
     Composite.add(engine.world, this.body);
 
-    // the picture: a circle drawn around (0, 0) so it spins around its own center
-    this.shape = new Graphics()
-      .circle(0, 0, SCALE_RADIUS)
-      .fill(SCALE_COLOR)
-      .stroke({ width: SCALE_OUTLINE_WIDTH, color: SCALE_OUTLINE_COLOR });
+    // the picture: the jade scale art. anchor 0.5 puts its middle on the body,
+    // so it spins around its own center like the physics circle does
+    this.shape = new Sprite(texture);
+    this.shape.anchor.set(0.5);
+    this.shape.width = SCALE_DRAW_SIZE;
+    this.shape.height = SCALE_DRAW_SIZE;
     layer.addChild(this.shape);
 
     // put the picture on the body right away, before the first frame
@@ -519,6 +519,11 @@ async function init() {
   // so the neck is on the left (the head end, point 0) and the tail is on the right
   const texture = await Assets.load(
     "/assets/images/chasingdragons-body-mirrored.png",
+  );
+
+  // load the jade scale picture once. every Scale shares this one texture
+  const scaleTexture = await Assets.load(
+    "/assets/images/chasingdragons-scale-jade.png",
   );
 
   // spread the points so the whole picture fits along the rope without stretching.
@@ -713,7 +718,14 @@ async function init() {
     const lowestY = floorTop - SCALE_RADIUS;
     const startY = Math.min(spot.y, lowestY);
 
-    const scale = new Scale(spot.x, startY, engine, scaleLayer, floorTop);
+    const scale = new Scale(
+      spot.x,
+      startY,
+      engine,
+      scaleLayer,
+      floorTop,
+      scaleTexture,
+    );
 
     // flick it off the body. Math.random() * 2 - 1 is between -1 and 1,
     // so the sideways speed can go either way
@@ -790,7 +802,9 @@ async function init() {
   // remove this once shedding is tuned
   window.addEventListener("keydown", (event) => {
     if (event.key === "d" || event.key === "D") {
-      scales.push(new Scale(mouse.x, 0, engine, scaleLayer, floorTop));
+      scales.push(
+        new Scale(mouse.x, 0, engine, scaleLayer, floorTop, scaleTexture),
+      );
     }
   });
 
