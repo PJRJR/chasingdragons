@@ -239,6 +239,9 @@ const CATCH_VOLUME = 0.5;
 // how loud the sound of the dragon bumping a wall plays
 const BUMP_VOLUME = 0.2;
 
+// how loud the quiet background loop plays, low so it stays under every other sound
+const AMBIENT_VOLUME = 0.2;
+
 // true only during the fast sweep, the one part of the swing that will be able to catch things
 let isSweeping = false;
 
@@ -366,6 +369,16 @@ const bumpSound = new Howl({
   volume: BUMP_VOLUME,
   onloaderror: (soundId, error) => {
     console.log("bump sound failed to load:", error);
+  },
+});
+
+// the quiet background loop. loop: true makes it start over each time it ends
+const ambientSound = new Howl({
+  src: ["/assets/sounds/chasingdragons-ambient.mp3"],
+  volume: AMBIENT_VOLUME,
+  loop: true,
+  onloaderror: (soundId, error) => {
+    console.log("ambient sound failed to load:", error);
   },
 });
 
@@ -1244,6 +1257,9 @@ function wakeDragon() {
 
   hasWoken = true;
   wakeSound.play();
+
+  // started here, with the wake sound, because this function runs only once
+  ambientSound.play();
   console.log("dragon awake");
 }
 
