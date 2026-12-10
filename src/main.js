@@ -298,6 +298,17 @@ const TITLE_FALL_MAX_SPEED = 3;
 // the fastest a falling scale can spin, either way, in radians per frame
 const TITLE_FALL_MAX_SPIN = 0.03;
 
+// the intro: the dragon swims in from one side before play begins.
+// how fast the head swims in, in pixels per frame
+const INTRO_SPEED = 7;
+// the share of the window width the head travels in from its side before play begins
+const INTRO_END_SHARE = 0.05;
+// how long the net takes to grow from nothing to its normal size, in seconds
+const NET_POP_SECONDS = 0.5;
+// how far the screen shakes to each side, in pixels, and how long the shake lasts, in seconds
+const SHAKE_PIXELS = 10;
+const SHAKE_SECONDS = 0.4;
+
 // true only during the fast sweep, the one part of the swing that will be able to catch things
 let isSweeping = false;
 
@@ -319,12 +330,13 @@ let lastShedPoint = -1;
 // time that has passed but has not been given to the physics yet, in milliseconds
 let unsteppedTime = 0;
 
-// false until the first click, then true for the rest of the visit
-let hasWoken = false;
-
-// which part of the visit we are in: "title" (the start screen) or "playing".
-// later stages will add "intro" and "outro". only setGamePhase changes it
+// which part of the visit we are in: "title" (the start screen), "intro" (the dragon
+// swims in) or "playing". a later stage will add "outro". only setGamePhase changes it
 let gamePhase = "title";
+
+// which way the dragon swims in during the intro: 1 is from the left moving right,
+// -1 is from the right moving left
+let introDirection = 1;
 
 // the loose scales falling on the title screen. each one is { sprite, speed, spin }
 const titleScales = [];
@@ -1436,14 +1448,15 @@ async function init() {
     }
 
     // the CSS hides the system cursor only while the body has this class,
-    // so on the title screen the normal cursor shows over the button
-    if (gamePhase === "playing") {
+    // so on the title screen the normal cursor shows over the button.
+    // the net is already on screen in the intro, so the cursor is hidden then too
+    if (gamePhase === "intro" || gamePhase === "playing") {
       document.body.classList.add("is-playing");
     } else {
       document.body.classList.remove("is-playing");
     }
 
-    // the game's pictures show only while playing
+    // the game's pictures show in the intro and while playing
     rope.visible = !isTitle;
     head.visible = !isTitle;
     floorShape.visible = !isTitle;
@@ -1454,13 +1467,120 @@ async function init() {
 
   beginButton.addEventListener("click", (event) => {
     // the button sits on the page, so this click would carry on up to the window's
-    // click listener above. by then the phase is "playing", so it would swing the net.
-    // stopPropagation ends the click here
+    // click listener above. clicks are ignored in the intro, but stopPropagation
+    // ends the click here, so it can never swing the net
     event.stopPropagation();
 
-    wakeDragon();
-    setGamePhase("playing");
+    startIntro();
   });
+
+  // begins the intro: sounds, the dragon off screen, the net popping in, and a shake
+  function startIntro() {
+    setGamePhase("intro");
+    playWakeSounds();
+    placeDragonOffScreen();
+    popInNet();
+    shakeScreen();
+  }
+
+  // puts the head just off the left or right edge, facing inward, with the body
+  // in a straight line behind it, and resets everything the dragon carries between frames
+  function placeDragonOffScreen() {
+    // Math.random() < 0.5 is true half the time, so each side is picked equally often
+    const startsOnLeft = Math.random() < 0.5;
+
+    // one whole head size past the edge, so no part of the head picture shows yet
+    const offScreen = WALL_PADDING * 2;
+
+    if (startsOnLeft) {
+      introDirection = 1;
+      headX = -offScreen;
+      wanderAngle = 0; // 0 radians points right, into the window
+    } else {
+      introDirection = -1;
+      headX = window.innerWidth + offScreen;
+      wanderAngle = Math.PI; // pi radians points left, into the window
+    }
+
+    // a random height between 30% and 60% of the window
+    headY = window.innerHeight * (0.3 + Math.random() * 0.3);
+
+    // straight inward at the intro speed, with no up or down
+    headVx = introDirection * INTRO_SPEED;
+    headVy = 0;
+
+    // stop any squash and put the rope back to its normal size,
+    // so the points below are laid out at the right scale
+    gsap.killTweensOf(squash);
+    squash.amount = 0;
+    rope.scale.set(normalScale);
+
+    // every point one spacing behind the last, on the side away from the window.
+    // points are in rope units, so the head's screen position is divided by the scale
+    for (let i = 0; i < points.length; i++) {
+      points[i].x = headX / normalScale - introDirection * i * spacing;
+      points[i].y = headY / normalScale;
+    }
+
+    // the drawn head starts on the real head, and no old ripple is left to take off
+    drawnHeadX = headX;
+    drawnHeadY = headY;
+    rippleOffsets.length = 0;
+
+    // a fresh, calm dragon
+    dragonState = "wander";
+    stateTime = 0;
+    shedTimer = 0;
+  }
+
+  // grows the net from nothing to its normal size. back.out goes a little past
+  // the normal size and settles back, so the net looks like it pops into place
+  function popInNet() {
+    gsap.killTweensOf(net.scale);
+    gsap.fromTo(
+      net.scale,
+      { x: 0, y: 0 },
+      { x: netScale, y: netScale, duration: NET_POP_SECONDS, ease: "back.out" },
+    );
+  }
+
+  // moves the whole stage right, left, right, then back to the middle,
+  // as if the dragon's arrival shook the screen
+  function shakeScreen() {
+    // some players turn on "reduce motion" in their system settings, because
+    // shaking can make them feel sick, so they get no shake
+    const prefersReducedMotion = window.matchMedia(
+      "(prefers-reduced-motion: reduce)",
+    ).matches;
+    if (prefersReducedMotion) {
+      return;
+    }
+
+    // four equal steps that together last SHAKE_SECONDS
+    const step = SHAKE_SECONDS / 4;
+
+    gsap.killTweensOf(app.stage);
+    const shake = gsap.timeline({
+      // make sure the stage ends exactly where it belongs
+      onComplete: () => {
+        app.stage.x = 0;
+      },
+    });
+    shake.to(app.stage, { x: SHAKE_PIXELS, duration: step });
+    shake.to(app.stage, { x: -SHAKE_PIXELS, duration: step });
+    shake.to(app.stage, { x: SHAKE_PIXELS, duration: step });
+    shake.to(app.stage, { x: 0, duration: step });
+  }
+
+  // true once the head has swum INTRO_END_SHARE of the window width in from its side
+  function hasIntroFinished() {
+    const endDistance = window.innerWidth * INTRO_END_SHARE;
+
+    if (introDirection === 1) {
+      return headX >= endDistance;
+    }
+    return headX <= window.innerWidth - endDistance;
+  }
 
   // Pixi hands the ticker to this function. ticker.deltaTime is 1 on a normal 60 fps frame,
   // and bigger when a frame took longer
@@ -1484,25 +1604,35 @@ async function init() {
       return;
     }
 
-    updateDragonState(deltaSeconds);
-
     // keep the ripple clock running
     rippleTime = rippleTime + deltaSeconds;
 
-    // decide where the dragon wants to go, then steer the head that way
-    let desired;
-    if (dragonState === "flee") {
-      desired = steerAwayFromWalls(fleeVelocity());
+    if (gamePhase === "intro") {
+      // the head swims straight in. no steering, no walls, no net, so nothing
+      // can stop it from coming in from off screen
+      headX = headX + headVx * ticker.deltaTime;
+
+      if (hasIntroFinished()) {
+        setGamePhase("playing");
+      }
     } else {
-      desired = steerAwayFromWalls(wanderVelocity());
+      updateDragonState(deltaSeconds);
+
+      // decide where the dragon wants to go, then steer the head that way
+      let desired;
+      if (dragonState === "flee") {
+        desired = steerAwayFromWalls(fleeVelocity());
+      } else {
+        desired = steerAwayFromWalls(wanderVelocity());
+      }
+      moveHead(desired, ticker.deltaTime);
+
+      // after the head has moved, so nothing later in the frame can undo it
+      keepHeadOutOfHoop();
+
+      // after the head has its final place for this frame
+      checkWallBump(deltaSeconds);
     }
-    moveHead(desired, ticker.deltaTime);
-
-    // after the head has moved, so nothing later in the frame can undo it
-    keepHeadOutOfHoop();
-
-    // after the head has its final place for this frame
-    checkWallBump(deltaSeconds);
 
     if (DEBUG_BEHAVIOR) {
       drawBehaviorDebug();
@@ -1536,8 +1666,11 @@ async function init() {
     // after the body and its scale are final for this frame, so the head sits on the neck
     updateHead();
 
-    // after the body has moved, so a new scale starts where the dragon is drawn now
-    updateShedding(deltaSeconds);
+    // after the body has moved, so a new scale starts where the dragon is drawn now.
+    // only while playing, so no scales fall from the body while it is still off screen
+    if (gamePhase === "playing") {
+      updateShedding(deltaSeconds);
+    }
 
     // skipped while paused, so every body stays frozen where it is
     if (!isPhysicsPaused) {
@@ -1615,7 +1748,8 @@ async function init() {
 // returns a random wait between TITLE_FALL_MIN_GAP and TITLE_FALL_MAX_GAP, in seconds
 function randomTitleFallGap() {
   return (
-    TITLE_FALL_MIN_GAP + Math.random() * (TITLE_FALL_MAX_GAP - TITLE_FALL_MIN_GAP)
+    TITLE_FALL_MIN_GAP +
+    Math.random() * (TITLE_FALL_MAX_GAP - TITLE_FALL_MIN_GAP)
   );
 }
 
@@ -1631,18 +1765,15 @@ function playOneOf(sounds) {
   sounds[index].play();
 }
 
-// plays the wake sound the first time it is called, and does nothing every time after
-function wakeDragon() {
-  if (hasWoken) {
-    return;
-  }
-
-  hasWoken = true;
+// plays the wake sound at the start of every intro. the ambient loop starts only
+// the first time, because after that it is already playing and never stops
+function playWakeSounds() {
   wakeSound.play();
 
-  // started here, with the wake sound, because this function runs only once
-  ambientSound.play();
-  console.log("dragon awake");
+  // playing() is true while the loop is running, so a second copy never starts on top
+  if (!ambientSound.playing()) {
+    ambientSound.play();
+  }
 }
 
 // builds the whole net swing as one timeline: four rotation tweens that play one after another.

@@ -8,7 +8,7 @@ body {
   overflow: hidden; /* no scrollbars */
 }
 
-/* hide the system cursor only while playing; the butterfly net is the cursor then.
+/* hide the system cursor in the intro and while playing; the butterfly net is the cursor then.
    setGamePhase in main.js adds and removes the is-playing class */
 body.is-playing,
 body.is-playing canvas {
