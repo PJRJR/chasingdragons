@@ -309,6 +309,16 @@ const NET_POP_SECONDS = 0.5;
 const SHAKE_PIXELS = 10;
 const SHAKE_SECONDS = 0.4;
 
+// the outro: after a long time with no input, the dragon swims away and the game resets.
+// how many seconds with no mouse movement or press before the outro starts
+const IDLE_RESET_SECONDS = 30;
+// how fast the head swims away, in pixels per frame
+const OUTRO_SPEED = 7;
+// how long the net takes to fade out, in seconds
+const NET_FADE_SECONDS = 0.8;
+// how loud the reset sound plays
+const RESET_VOLUME = 0.5;
+
 // true only during the fast sweep, the one part of the swing that will be able to catch things
 let isSweeping = false;
 
@@ -331,12 +341,19 @@ let lastShedPoint = -1;
 let unsteppedTime = 0;
 
 // which part of the visit we are in: "title" (the start screen), "intro" (the dragon
-// swims in) or "playing". a later stage will add "outro". only setGamePhase changes it
+// swims in), "playing" or "outro" (the dragon swims away). only setGamePhase changes it
 let gamePhase = "title";
 
 // which way the dragon swims in during the intro: 1 is from the left moving right,
 // -1 is from the right moving left
 let introDirection = 1;
+
+// how long the player has done nothing while playing, in seconds
+let idleSeconds = 0;
+
+// which way the dragon swims out during the outro: 1 is out the right side,
+// -1 is out the left side
+let outroDirection = 1;
 
 // the loose scales falling on the title screen. each one is { sprite, speed, spin }
 const titleScales = [];
@@ -457,6 +474,15 @@ const ambientSound = new Howl({
   loop: true,
   onloaderror: (soundId, error) => {
     console.log("ambient sound failed to load:", error);
+  },
+});
+
+// the sound played when the game gives up waiting and the dragon leaves
+const resetSound = new Howl({
+  src: ["/assets/sounds/chasingdragons-reset.mp3"],
+  volume: RESET_VOLUME,
+  onloaderror: (soundId, error) => {
+    console.log("reset sound failed to load:", error);
   },
 });
 
@@ -674,6 +700,10 @@ async function init() {
     mouse.x = event.clientX;
     mouse.y = event.clientY;
   });
+
+  // any movement or press means someone is still playing, so the idle count starts over
+  window.addEventListener("pointermove", resetIdle);
+  window.addEventListener("pointerdown", resetIdle);
 
   // the physics world; enableSleeping lets resting bodies stop being calculated
   const engine = Engine.create({ enableSleeping: true });
@@ -1447,16 +1477,22 @@ async function init() {
       removeAllTitleScales();
     }
 
+    // a fresh game starts with a fresh idle count
+    if (gamePhase === "playing") {
+      resetIdle();
+    }
+
     // the CSS hides the system cursor only while the body has this class,
     // so on the title screen the normal cursor shows over the button.
-    // the net is already on screen in the intro, so the cursor is hidden then too
+    // the net is already on screen in the intro, so the cursor is hidden then too.
+    // in the outro the net fades away, so the system cursor comes back
     if (gamePhase === "intro" || gamePhase === "playing") {
       document.body.classList.add("is-playing");
     } else {
       document.body.classList.remove("is-playing");
     }
 
-    // the game's pictures show in the intro and while playing
+    // the game's pictures show in the intro, while playing and in the outro
     rope.visible = !isTitle;
     head.visible = !isTitle;
     floorShape.visible = !isTitle;
@@ -1536,6 +1572,11 @@ async function init() {
   // grows the net from nothing to its normal size. back.out goes a little past
   // the normal size and settles back, so the net looks like it pops into place
   function popInNet() {
+    // the outro faded the net out, so stop that fade and make it solid again.
+    // only "alpha" is stopped, so the swing's rotation tweens are left alone
+    gsap.killTweensOf(net, "alpha");
+    net.alpha = 1;
+
     gsap.killTweensOf(net.scale);
     gsap.fromTo(
       net.scale,
@@ -1582,6 +1623,84 @@ async function init() {
     return headX <= window.innerWidth - endDistance;
   }
 
+  // adds this frame's time to the idle count, and starts the outro once it is too long
+  function updateIdle(deltaSeconds) {
+    idleSeconds = idleSeconds + deltaSeconds;
+
+    if (idleSeconds >= IDLE_RESET_SECONDS) {
+      startOutro();
+    }
+  }
+
+  // begins the outro: a sound, a clean slate for the next player, the net fading,
+  // and a side picked for the dragon to leave by
+  function startOutro() {
+    setGamePhase("outro");
+    resetSound.play();
+
+    removeAllScales();
+    score = 0;
+    scoreText.text = String(score);
+
+    // the same starting values the shedding had when the page opened
+    shedTimer = 0;
+    nextShedGap = randomShedGap();
+    lastShedPoint = -1;
+
+    gsap.to(net, { alpha: 0, duration: NET_FADE_SECONDS });
+
+    // leave by the nearer side, so the dragon is gone sooner
+    if (headX < window.innerWidth / 2) {
+      outroDirection = -1;
+    } else {
+      outroDirection = 1;
+    }
+  }
+
+  // removes every scale, used when the game resets
+  function removeAllScales() {
+    // from the end, so removing one does not shift the ones still to remove
+    for (let i = scales.length - 1; i >= 0; i--) {
+      removeScale(i);
+    }
+  }
+
+  // steers the head toward the chosen side. moveHead turns it in a curve, and
+  // false lets it leave the window, which clampHead would normally stop
+  function moveHeadOutward(deltaTime) {
+    const desired = { x: outroDirection * OUTRO_SPEED, y: 0 };
+    moveHead(desired, deltaTime, false);
+  }
+
+  // true when every body point is out of the window by at least two body thicknesses,
+  // so no part of the body or head can still be seen
+  function isDragonOffScreen() {
+    const margin = bodyThickness() * 2;
+
+    for (let i = 0; i < points.length; i++) {
+      // points are in rope units, so turn them into screen pixels
+      const x = points[i].x * rope.scale.x;
+      const y = points[i].y * rope.scale.y;
+
+      const isInside =
+        x > -margin &&
+        x < app.screen.width + margin &&
+        y > -margin &&
+        y < app.screen.height + margin;
+
+      if (isInside) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  // the dragon is gone: the music stops and the title screen comes back
+  function finishOutro() {
+    ambientSound.stop();
+    setGamePhase("title");
+  }
+
   // Pixi hands the ticker to this function. ticker.deltaTime is 1 on a normal 60 fps frame,
   // and bigger when a frame took longer
   app.ticker.add((ticker) => {
@@ -1607,6 +1726,11 @@ async function init() {
     // keep the ripple clock running
     rippleTime = rippleTime + deltaSeconds;
 
+    // before the movement below, so a frame that starts the outro already moves like one
+    if (gamePhase === "playing") {
+      updateIdle(deltaSeconds);
+    }
+
     if (gamePhase === "intro") {
       // the head swims straight in. no steering, no walls, no net, so nothing
       // can stop it from coming in from off screen
@@ -1615,6 +1739,9 @@ async function init() {
       if (hasIntroFinished()) {
         setGamePhase("playing");
       }
+    } else if (gamePhase === "outro") {
+      // no states, walls, net or bumps, so nothing can stop it from leaving
+      moveHeadOutward(ticker.deltaTime);
     } else {
       updateDragonState(deltaSeconds);
 
@@ -1625,7 +1752,7 @@ async function init() {
       } else {
         desired = steerAwayFromWalls(wanderVelocity());
       }
-      moveHead(desired, ticker.deltaTime);
+      moveHead(desired, ticker.deltaTime, true);
 
       // after the head has moved, so nothing later in the frame can undo it
       keepHeadOutOfHoop();
@@ -1665,6 +1792,11 @@ async function init() {
 
     // after the body and its scale are final for this frame, so the head sits on the neck
     updateHead();
+
+    // after the body is final for this frame, so the check sees where it is drawn
+    if (gamePhase === "outro" && isDragonOffScreen()) {
+      finishOutro();
+    }
 
     // after the body has moved, so a new scale starts where the dragon is drawn now.
     // only while playing, so no scales fall from the body while it is still off screen
@@ -1765,8 +1897,13 @@ function playOneOf(sounds) {
   sounds[index].play();
 }
 
-// plays the wake sound at the start of every intro. the ambient loop starts only
-// the first time, because after that it is already playing and never stops
+// sets the idle count back to 0, because the player just did something
+function resetIdle() {
+  idleSeconds = 0;
+}
+
+// plays the wake sound at the start of every intro. the ambient loop starts if it
+// is not already playing: the first time, and again after an outro has stopped it
 function playWakeSounds() {
   wakeSound.play();
 
@@ -1988,8 +2125,9 @@ function wanderVelocity() {
 
 // steers the head toward the desired velocity, then moves it.
 // deltaTime is 1 on a normal frame, so multiplying by it keeps the speed
-// the same on fast and slow screens
-function moveHead(desired, deltaTime) {
+// the same on fast and slow screens. keepInside is false only in the outro,
+// where the head has to leave the window
+function moveHead(desired, deltaTime, keepInside) {
   // wandering changes speed gently, fleeing changes it quickly
   let ease = STEER_EASE;
   if (dragonState === "flee") {
@@ -2049,8 +2187,10 @@ function moveHead(desired, deltaTime) {
   headX = headX + headVx * deltaTime;
   headY = headY + headVy * deltaTime;
 
-  // last guard: never let the head leave the window
-  clampHead();
+  // last guard: never let the head leave the window, unless it is meant to
+  if (keepInside) {
+    clampHead();
+  }
 }
 
 // each point sits exactly one spacing behind the point ahead of it
