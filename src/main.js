@@ -280,13 +280,23 @@ const BUMP_VOLUME = 0.2;
 // how loud the quiet background loop plays, low so it stays under every other sound
 const AMBIENT_VOLUME = 0.2;
 
-// the title screen's background: the jade scale repeated across the whole window.
+// the background in every phase: the jade scale repeated across the whole window.
 // how see-through it is (0 = invisible, 1 = solid), kept faint so the button stands out
 const TITLE_PATTERN_ALPHA = 0.08;
 // how big each repeated scale is, as a share of the picture's own size
 const TITLE_PATTERN_SCALE = 0.5;
-// how fast the pattern drifts, in pixels per frame
+// how fast the pattern drifts straight down, in pixels per frame
 const TITLE_PATTERN_SPEED = 0.3;
+
+// loose scales that fall on the title screen.
+// the shortest and longest wait between two of them, in seconds
+const TITLE_FALL_MIN_GAP = 0.2;
+const TITLE_FALL_MAX_GAP = 0.9;
+// the slowest and fastest a falling scale can move, in pixels per frame
+const TITLE_FALL_MIN_SPEED = 1;
+const TITLE_FALL_MAX_SPEED = 3;
+// the fastest a falling scale can spin, either way, in radians per frame
+const TITLE_FALL_MAX_SPIN = 0.03;
 
 // true only during the fast sweep, the one part of the swing that will be able to catch things
 let isSweeping = false;
@@ -315,6 +325,15 @@ let hasWoken = false;
 // which part of the visit we are in: "title" (the start screen) or "playing".
 // later stages will add "intro" and "outro". only setGamePhase changes it
 let gamePhase = "title";
+
+// the loose scales falling on the title screen. each one is { sprite, speed, spin }
+const titleScales = [];
+
+// how long it has been since the last title scale dropped, in seconds
+let titleFallTimer = 0;
+
+// how long titleFallTimer must get before the next title scale, in seconds
+let nextTitleFallGap = randomTitleFallGap();
 
 // where the dragon's head is, in screen pixels. it starts in the middle of the screen
 let headX = window.innerWidth / 2;
@@ -553,7 +572,8 @@ async function init() {
   );
   const netTexture = await Assets.load("/assets/images/chasingdragons-net.png");
 
-  // the title screen's pattern. it is added to the stage first, so it draws behind everything.
+  // the background pattern, shown in every phase. it is added to the stage first,
+  // so it draws behind everything.
   // a TilingSprite repeats one picture over and over to fill its whole size
   const titlePattern = new TilingSprite({
     texture: scaleTexture,
@@ -563,6 +583,11 @@ async function init() {
   titlePattern.alpha = TITLE_PATTERN_ALPHA;
   titlePattern.tileScale.set(TITLE_PATTERN_SCALE);
   app.stage.addChild(titlePattern);
+
+  // the title screen's falling scales get their own layer, added right after the
+  // pattern so they draw above it but below everything else
+  const titleFallLayer = new Container();
+  app.stage.addChild(titleFallLayer);
 
   // keep the pattern filling the window. the renderer's resize comes after the canvas
   // has its new size, like the score's placeScore below
@@ -1398,9 +1423,25 @@ async function init() {
 
     const isTitle = gamePhase === "title";
 
-    // the title screen shows only the pattern and the button
-    titlePattern.visible = isTitle;
+    // the pattern is the background in every phase, so it is always shown
+    titlePattern.visible = true;
+
+    // the title screen also shows the button and the falling scales
     beginButton.hidden = !isTitle;
+    titleFallLayer.visible = isTitle;
+
+    // the falling scales belong to the title screen only, so clear them once it ends
+    if (!isTitle) {
+      removeAllTitleScales();
+    }
+
+    // the CSS hides the system cursor only while the body has this class,
+    // so on the title screen the normal cursor shows over the button
+    if (gamePhase === "playing") {
+      document.body.classList.add("is-playing");
+    } else {
+      document.body.classList.remove("is-playing");
+    }
 
     // the game's pictures show only while playing
     rope.visible = !isTitle;
@@ -1433,12 +1474,13 @@ async function init() {
     // first playing frame does not see one huge jump as a fast net
     updateHoopSpeed(ticker.deltaTime);
 
-    // on the title screen only the pattern moves; return skips the rest of the game
+    // the background drifts in every phase. only y changes, so it moves straight down
+    titlePattern.tilePosition.y =
+      titlePattern.tilePosition.y + TITLE_PATTERN_SPEED * ticker.deltaTime;
+
+    // on the title screen only the scales fall; return skips the rest of the game
     if (gamePhase === "title") {
-      titlePattern.tilePosition.x =
-        titlePattern.tilePosition.x + TITLE_PATTERN_SPEED * ticker.deltaTime;
-      titlePattern.tilePosition.y =
-        titlePattern.tilePosition.y + TITLE_PATTERN_SPEED * ticker.deltaTime;
+      updateTitleScales(deltaSeconds, ticker.deltaTime);
       return;
     }
 
@@ -1510,9 +1552,71 @@ async function init() {
     removeLostScales(deltaSeconds);
   });
 
+  // drops new title scales when it is time, moves every one down, and removes
+  // the ones that have fallen out of the window
+  function updateTitleScales(deltaSeconds, deltaTime) {
+    titleFallTimer = titleFallTimer + deltaSeconds;
+    if (titleFallTimer >= nextTitleFallGap) {
+      dropTitleScale();
+      titleFallTimer = 0;
+      nextTitleFallGap = randomTitleFallGap();
+    }
+
+    // count down from the end, so removing one does not skip the next
+    for (let i = titleScales.length - 1; i >= 0; i--) {
+      const fallingScale = titleScales[i];
+      fallingScale.sprite.y =
+        fallingScale.sprite.y + fallingScale.speed * deltaTime;
+      fallingScale.sprite.rotation =
+        fallingScale.sprite.rotation + fallingScale.spin * deltaTime;
+
+      // the sprite's middle is its anchor, so add half its size to be fully out of sight
+      if (fallingScale.sprite.y > app.screen.height + SCALE_DRAW_SIZE / 2) {
+        fallingScale.sprite.destroy();
+        titleScales.splice(i, 1);
+      }
+    }
+  }
+
+  // makes one scale just above the top edge, at a random x, with its own speed and spin
+  function dropTitleScale() {
+    const sprite = new Sprite(scaleTexture);
+    sprite.anchor.set(0.5);
+    sprite.width = SCALE_DRAW_SIZE;
+    sprite.height = SCALE_DRAW_SIZE;
+    sprite.x = Math.random() * app.screen.width;
+    // half its size above the top, so it slides in instead of popping in
+    sprite.y = -SCALE_DRAW_SIZE / 2;
+    titleFallLayer.addChild(sprite);
+
+    const speed =
+      TITLE_FALL_MIN_SPEED +
+      Math.random() * (TITLE_FALL_MAX_SPEED - TITLE_FALL_MIN_SPEED);
+    // a random number from -1 to 1, so some spin one way and some the other
+    const spin = (Math.random() * 2 - 1) * TITLE_FALL_MAX_SPIN;
+
+    titleScales.push({ sprite: sprite, speed: speed, spin: spin });
+  }
+
+  // removes every falling title scale, used when the title screen ends
+  function removeAllTitleScales() {
+    for (let i = 0; i < titleScales.length; i++) {
+      titleScales[i].sprite.destroy();
+    }
+    // setting length to 0 empties the array; it is const, so it cannot be replaced
+    titleScales.length = 0;
+  }
+
   // last, once every picture has loaded and every click listener is ready,
   // so the button cannot be pressed before the game can respond
   setGamePhase("title");
+}
+
+// returns a random wait between TITLE_FALL_MIN_GAP and TITLE_FALL_MAX_GAP, in seconds
+function randomTitleFallGap() {
+  return (
+    TITLE_FALL_MIN_GAP + Math.random() * (TITLE_FALL_MAX_GAP - TITLE_FALL_MIN_GAP)
+  );
 }
 
 // returns a random wait between SHED_MIN_TIME and SHED_MAX_TIME, in seconds
