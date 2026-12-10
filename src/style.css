@@ -8,6 +8,18 @@ body {
   overflow: hidden; /* no scrollbars */
 }
 
+/* on touch screens, a finger drag moves the net instead of scrolling the page,
+   and pinches or double taps do not zoom. this does not change mouse play */
+html,
+body,
+canvas {
+  touch-action: none;
+  overscroll-behavior: none; /* no pull-to-refresh or bounce at the edges */
+  -webkit-user-select: none; /* a long press does not select text */
+  user-select: none;
+  -webkit-touch-callout: none; /* a long press does not open the save-image menu on iPhone */
+}
+
 /* hide the system cursor in the intro and while playing; the butterfly net is the cursor then.
    setGamePhase in main.js adds and removes the is-playing class */
 body.is-playing,

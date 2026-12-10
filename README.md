@@ -4,16 +4,16 @@ By PJ Rodriguez, for MM 621.
 
 Play it here: https://chasingdragons.netlify.app/
 
-Chasing Dragons is a desktop-only interactive art game. The cursor is a butterfly/jellyfishing net. A hand-drawn dragon always flees and can never be caught. The scales it sheds can be caught for points.
+Chasing Dragons is an interactive art game that plays with a mouse, trackpad or touchscreen. The cursor is a butterfly/jellyfishing net. A hand-drawn dragon always flees and can never be caught. The scales it sheds can be caught for points.
 
 ## How to play
 
-1. Open the game on a desktop computer with a mouse or trackpad.
+1. Open the game on any device with a mouse, trackpad or touchscreen.
 2. Click the "Wake the dragon" button on the title screen. The dragon swims in and the net appears.
-3. Move the mouse to move the net. When the net comes close, the dragon flees and sheds jade scales.
-4. Click to swing the net. A scale that the hoop sweeps through during the swing is caught, and the score in the top right corner goes up.
+3. Move the mouse, or drag a finger on a touchscreen, to move the net. When the net comes close, the dragon flees and sheds jade scales.
+4. Click, or tap the screen, to swing the net. A tap moves the net to your finger first, then swings it. A scale that the hoop sweeps through during the swing is caught, and the score in the top right corner goes up.
 5. The dragon itself can never be caught.
-6. If nobody moves the mouse or clicks for 30 seconds, the dragon swims away and the game returns to the title screen.
+6. If nobody moves, clicks or touches for 30 seconds, the dragon swims away and the game returns to the title screen.
 
 ### Demonstration keys
 
@@ -35,7 +35,7 @@ Then open the local address that Vite prints in the terminal. To make a producti
 
 ## Abstract
 
-Chasing Dragons is a desktop browser game in which you chase a hand-drawn dragon with a butterfly net. You can never catch it. You can only catch the jade scales it sheds along the way.
+Chasing Dragons is a browser game, played with a mouse, trackpad or touchscreen, in which you chase a hand-drawn dragon with a butterfly net. You can never catch it. You can only catch the jade scales it sheds along the way.
 
 The title reworks the phrase "chasing the dragon," which historically comes from opium use and describes pursuing a "perfect" high that stays out of reach. I interpret and alter the main takeaway in two ways: it can be the rat race of money, status, validation and fame, where we try to fill a void with things that never fill it. It can also be a mindset of perpetual growth, where the point is the journey and not the destination, the scales standing for the lessons and experiences gathered during the chase. I still do not know what my dragon is, and each player is free to decide what theirs might be.
 
@@ -56,7 +56,7 @@ The game is built with Vite and plain JavaScript. It uses PixiJS v8 for drawing,
 - The dragon keeps a safe distance from the net's hoop and moves faster than the hoop while fleeing, which is why it can never be caught.
 - When the dragon bumps a wall, GSAP squashes the body briefly and then lets it spring back.
 - The shed scales are Matter.js bodies. They fall, land on the floor, rest, fade and are removed.
-- The net is a sprite that follows the mouse. A click plays a GSAP swing timeline, and only the fast sweep part of the swing can catch scales. The catch zone is a tilted oval that matches the hoop in the net drawing.
+- The net is a sprite that follows the mouse or a dragging finger. A click or tap plays a GSAP swing timeline, and only the fast sweep part of the swing can catch scales. The catch zone is a tilted oval that matches the hoop in the net drawing.
 - Howler.js plays the wake, swish, clink, catch, bump and reset sounds and an ambient loop. All sounds are MP3 files so that Safari can play them.
 - The title screen has a slow tiled scale pattern and loose falling scales. After 30 seconds without input, the dragon swims away, the net fades out and the game returns to the title screen.
 

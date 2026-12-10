@@ -152,8 +152,17 @@ const HEAD_ANGLE_POINT = 3;
 const FLOOR_THICKNESS = 20;
 const FLOOR_COLOR = 0x555555;
 
-// how big a scale is, in pixels from its middle to its edge
-const SCALE_RADIUS = 14;
+// how wide and tall the scale picture is drawn, as a share of getScreenSize()
+const SCALE_SIZE_SHARE = 0.028;
+
+// the physics circle's radius, as a share of the drawn size. it is smaller than half
+// the picture (0.5) so the art's points stick out past the circle
+const SCALE_RADIUS_SHARE = 0.35;
+
+// the scale picture's size and the physics circle's radius, in pixels.
+// "let" because resizeScales works them out again when the window resizes
+let scaleDrawSize = getScreenSize() * SCALE_SIZE_SHARE;
+let scaleRadius = scaleDrawSize * SCALE_RADIUS_SHARE;
 
 // how bouncy a scale is when it lands (0 = no bounce, 1 = full bounce)
 const SCALE_BOUNCE = 0.3;
@@ -183,10 +192,6 @@ const MAX_SCALES = 20;
 const SHED_FLICK_X = 4;
 const SHED_FLICK_UP_MIN = 1;
 const SHED_FLICK_UP = 6;
-
-// how wide and tall the scale picture is drawn, in pixels.
-// it is a bit bigger than the physics circle (SCALE_RADIUS * 2) so the art's points stick out past it
-const SCALE_DRAW_SIZE = 40;
 
 // how many points one jade scale is worth
 const JADE_POINTS = 1;
@@ -243,8 +248,8 @@ const HOOP_TILT_DEGREES = 13;
 // when true, an outline of the catch zone is drawn on the net so the numbers above can be tuned
 const DEBUG_HOOP = false;
 
-// the net's height as a share of the window height
-const NET_HEIGHT_SHARE = 0.15;
+// the net's height as a share of getScreenSize()
+const NET_SIZE_SHARE = 0.085;
 
 // how long the net takes to catch up with the mouse, in seconds
 const NET_FOLLOW_SECONDS = 0.08;
@@ -510,7 +515,7 @@ class Scale {
 
     // the physics body. bodies that share the same negative group never collide
     // with each other, but they still collide with everything else, like the floor
-    this.body = Bodies.circle(x, y, SCALE_RADIUS, {
+    this.body = Bodies.circle(x, y, scaleRadius, {
       restitution: SCALE_BOUNCE,
       frictionAir: SCALE_AIR_DRAG,
       collisionFilter: { group: -1 },
@@ -521,12 +526,26 @@ class Scale {
     // so it spins around its own center like the physics circle does
     this.shape = new Sprite(texture);
     this.shape.anchor.set(0.5);
-    this.shape.width = SCALE_DRAW_SIZE;
-    this.shape.height = SCALE_DRAW_SIZE;
+    this.shape.width = scaleDrawSize;
+    this.shape.height = scaleDrawSize;
     layer.addChild(this.shape);
 
     // put the picture on the body right away, before the first frame
     this.update();
+  }
+
+  // gives an existing scale the current size, after the window has resized
+  resize() {
+    this.shape.width = scaleDrawSize;
+    this.shape.height = scaleDrawSize;
+
+    // Matter can only grow or shrink a body by a factor, so divide the new radius
+    // by the old one. circleRadius is the radius Matter keeps for a circle body
+    const factor = scaleRadius / this.body.circleRadius;
+    Matter.Body.scale(this.body, factor, factor);
+
+    // a resting scale may be asleep in Matter, so wake it to settle at its new size
+    Matter.Sleeping.set(this.body, false);
   }
 
   // copy where the body is, and how far it has turned, onto the picture
@@ -548,7 +567,7 @@ class Scale {
     this.phaseTime = this.phaseTime + deltaSeconds;
 
     if (this.phase === "falling") {
-      const bottom = this.body.position.y + SCALE_RADIUS;
+      const bottom = this.body.position.y + scaleRadius;
       const isOnFloor = Math.abs(bottom - this.floorTop) <= LAND_TOLERANCE;
       const isSlow = Math.abs(this.body.velocity.y) < LAND_SPEED;
 
@@ -717,33 +736,73 @@ async function init() {
   // 1 is Matter's default, but we set it on purpose so the pull is easy to find and tune later
   engine.gravity.y = 1;
 
-  // a floor that never moves, along the bottom of the window.
-  // Matter places a rectangle by its center, so the center sits half a thickness above the bottom edge
-  const floorWidth = app.screen.width;
-  const floorX = app.screen.width / 2;
-  const floorY = app.screen.height - FLOOR_THICKNESS / 2;
-  const floorBody = Bodies.rectangle(
-    floorX,
-    floorY,
-    floorWidth,
-    FLOOR_THICKNESS,
-    { isStatic: true },
-  );
-  Composite.add(engine.world, floorBody);
-
-  // draw the floor around (0, 0), then move the picture to the body's center
-  const floorShape = new Graphics()
-    .rect(-floorWidth / 2, -FLOOR_THICKNESS / 2, floorWidth, FLOOR_THICKNESS)
-    .fill(FLOOR_COLOR);
-  floorShape.x = floorBody.position.x;
-  floorShape.y = floorBody.position.y;
+  // the floor's physics body, its picture, and the height of its surface (where scales
+  // come to rest). they are filled in by buildFloor, and built again on every resize
+  let floorBody = null;
+  const floorShape = new Graphics();
   app.stage.addChild(floorShape);
-
-  // the height of the floor's surface, where scales come to rest
-  const floorTop = floorBody.position.y - FLOOR_THICKNESS / 2;
+  let floorTop = 0;
 
   // every scale, so the ticker can update them all
   const scales = [];
+
+  // makes a floor that never moves, along the bottom of the window.
+  // Matter cannot change a rectangle's width, so on a resize the old body is removed
+  // and a new one is made at the new size
+  function buildFloor() {
+    if (floorBody !== null) {
+      Composite.remove(engine.world, floorBody);
+    }
+
+    // Matter places a rectangle by its center, so the center sits half a thickness above the bottom edge
+    const floorWidth = app.screen.width;
+    const floorX = app.screen.width / 2;
+    const floorY = app.screen.height - FLOOR_THICKNESS / 2;
+    floorBody = Bodies.rectangle(
+      floorX,
+      floorY,
+      floorWidth,
+      FLOOR_THICKNESS,
+      { isStatic: true },
+    );
+    Composite.add(engine.world, floorBody);
+
+    // wipe the old drawing, draw the floor around (0, 0), then move the picture to the body's center
+    floorShape
+      .clear()
+      .rect(-floorWidth / 2, -FLOOR_THICKNESS / 2, floorWidth, FLOOR_THICKNESS)
+      .fill(FLOOR_COLOR);
+    floorShape.x = floorBody.position.x;
+    floorShape.y = floorBody.position.y;
+
+    floorTop = floorBody.position.y - FLOOR_THICKNESS / 2;
+
+    // scales already made remember the old floor height, so tell them the new one
+    for (let i = 0; i < scales.length; i++) {
+      scales[i].floorTop = floorTop;
+    }
+  }
+  buildFloor();
+
+  // the renderer says "resize" after the canvas has its new size, so the floor
+  // is rebuilt then, not on the window's own (too early) resize event
+  app.renderer.on("resize", buildFloor);
+
+  // works out the scale sizes again for the new window, then gives the new
+  // sizes to every scale already on screen: the game's and the title screen's
+  function resizeScales() {
+    scaleDrawSize = getScreenSize() * SCALE_SIZE_SHARE;
+    scaleRadius = scaleDrawSize * SCALE_RADIUS_SHARE;
+
+    for (let i = 0; i < scales.length; i++) {
+      scales[i].resize();
+    }
+    for (let i = 0; i < titleScales.length; i++) {
+      titleScales[i].sprite.width = scaleDrawSize;
+      titleScales[i].sprite.height = scaleDrawSize;
+    }
+  }
+  window.addEventListener("resize", resizeScales);
 
   // holds every scale's picture. it is added after the dragon and before the net,
   // so scales always draw between the two, however late they are made
@@ -838,7 +897,7 @@ async function init() {
     const spot = randomSpotOnBody(index);
 
     // the lowest a scale may start: resting on top of the floor, not inside it
-    const lowestY = floorTop - SCALE_RADIUS;
+    const lowestY = floorTop - scaleRadius;
     const startY = Math.min(spot.y, lowestY);
 
     const scale = new Scale(
@@ -893,9 +952,9 @@ async function init() {
       const position = scales[i].body.position;
 
       if (
-        position.x < -SCALE_RADIUS ||
-        position.x > app.screen.width + SCALE_RADIUS ||
-        position.y > app.screen.height + SCALE_RADIUS
+        position.x < -scaleRadius ||
+        position.x > app.screen.width + scaleRadius ||
+        position.y > app.screen.height + scaleRadius
       ) {
         removeScale(i);
       } else if (!isPhysicsPaused) {
@@ -951,9 +1010,19 @@ async function init() {
     NET_PIVOT_Y / netTexture.height,
   );
 
-  // shrink the net evenly so its height is a quarter of the window (keeps its proportions)
-  const netScale = (app.screen.height * NET_HEIGHT_SHARE) / netTexture.height;
+  // shrink the net evenly so its height is NET_SIZE_SHARE of getScreenSize() (keeps its proportions).
+  // "let" because it is worked out again when the window resizes
+  let netScale = (getScreenSize() * NET_SIZE_SHARE) / netTexture.height;
   net.scale.set(netScale);
+
+  // when the canvas changes size, give the net its new size too.
+  // the hoop catch zone is a child of the net, so it grows and shrinks with it.
+  // a pop-in that is still running is stopped, or it would finish at the old size
+  app.renderer.on("resize", () => {
+    netScale = (getScreenSize() * NET_SIZE_SHARE) / netTexture.height;
+    gsap.killTweensOf(net.scale);
+    net.scale.set(netScale);
+  });
 
   // start where the mouse starts, in the middle of the screen
   net.x = mouse.x;
@@ -1030,7 +1099,7 @@ async function init() {
   function checkCatches() {
     // the scale's radius is in screen pixels, but the oval is in picture pixels.
     // dividing by the net's scale turns the screen size into picture size
-    const scaleRadiusInHoopSpace = SCALE_RADIUS / net.scale.x;
+    const scaleRadiusInHoopSpace = scaleRadius / net.scale.x;
 
     // grow the oval by the scale's radius, so touching the edge counts as a catch
     const radiusX = HOOP_RADIUS_X + scaleRadiusInHoopSpace;
@@ -1434,9 +1503,9 @@ async function init() {
   // the timeline is handed checkCatches so it can call it during the sweep
   const swing = buildSwingTimeline(net, checkCatches);
 
-  // a click anywhere swings the net, unless it is still swinging or has only just finished.
-  // clicks only count while playing, so nothing swings on the title screen
-  window.addEventListener("click", () => {
+  // swings the net, unless it is still swinging or has only just finished.
+  // swings only count while playing, so nothing swings on the title screen
+  function trySwing() {
     if (gamePhase !== "playing") {
       return;
     }
@@ -1459,6 +1528,36 @@ async function init() {
     gsap.delayedCall(SWISH_DELAY, () => {
       playOneOf(swishSounds);
     });
+  }
+
+  // what kind of pointer pressed last: "mouse", "touch" or "pen"
+  let lastPointerType = "mouse";
+
+  // a touch has no hover, so the net may be far from the finger when it lands.
+  // jump the net to the touch point first, then swing it there
+  window.addEventListener("pointerdown", (event) => {
+    lastPointerType = event.pointerType;
+    if (event.pointerType !== "touch") {
+      return;
+    }
+
+    mouse.x = event.clientX;
+    mouse.y = event.clientY;
+
+    // giving quickTo the same start and end value makes the net jump there at once
+    moveNetX(event.clientX, event.clientX);
+    moveNetY(event.clientY, event.clientY);
+
+    trySwing();
+  });
+
+  // a mouse click swings the net, the same as before.
+  // a tap also sends a click afterward, so skip it: the touch already swung on pointerdown
+  window.addEventListener("click", () => {
+    if (lastPointerType === "touch") {
+      return;
+    }
+    trySwing();
   });
 
   // the button on the title screen, from index.html
@@ -1846,7 +1945,7 @@ async function init() {
         fallingScale.sprite.rotation + fallingScale.spin * deltaTime;
 
       // the sprite's middle is its anchor, so add half its size to be fully out of sight
-      if (fallingScale.sprite.y > app.screen.height + SCALE_DRAW_SIZE / 2) {
+      if (fallingScale.sprite.y > app.screen.height + scaleDrawSize / 2) {
         fallingScale.sprite.destroy();
         titleScales.splice(i, 1);
       }
@@ -1857,11 +1956,11 @@ async function init() {
   function dropTitleScale() {
     const sprite = new Sprite(scaleTexture);
     sprite.anchor.set(0.5);
-    sprite.width = SCALE_DRAW_SIZE;
-    sprite.height = SCALE_DRAW_SIZE;
+    sprite.width = scaleDrawSize;
+    sprite.height = scaleDrawSize;
     sprite.x = Math.random() * app.screen.width;
     // half its size above the top, so it slides in instead of popping in
-    sprite.y = -SCALE_DRAW_SIZE / 2;
+    sprite.y = -scaleDrawSize / 2;
     titleFallLayer.addChild(sprite);
 
     const speed =
@@ -1985,9 +2084,16 @@ function buildSwingTimeline(net, checkCatches) {
   return timeline;
 }
 
+// the size that the dragon, net and scales are measured against, in pixels.
+// it is the window width, but never more than a 16:9 screen as tall as the window,
+// so on a very wide, short window things do not grow too big for the height
+function getScreenSize() {
+  return Math.min(window.innerWidth, (window.innerHeight * 16) / 9);
+}
+
 // how much to shrink the picture so its length matches the target length on screen
 function getDragonScale(texture) {
-  const targetLength = window.innerWidth * DRAGON_LENGTH_SHARE;
+  const targetLength = getScreenSize() * DRAGON_LENGTH_SHARE;
   const lengthScale = targetLength / texture.width;
 
   // the rope's scale changes its length and its thickness together, so multiplying here
