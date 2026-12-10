@@ -24,7 +24,7 @@ const BODY_POINT_COUNT = 40;
 
 // how much each middle joint is pulled toward the average of its two neighbors each frame
 // (0 = off, 1 = it sits exactly on that average). this rounds off sharp corners
-const BODY_SMOOTHING = 0.5;
+const BODY_SMOOTHING = 0.2;
 
 // the share of the gap the drawn head closes each frame (0 = never moves, 1 = follows at once).
 // the body hangs from the drawn head, so a one-frame jump in the real head is spread out
@@ -57,10 +57,6 @@ const WANDER_START_WOBBLE = 0.3;
 // turning the heading (instead of blending velocities) means the head never stops or reverses
 const WANDER_HEAD_TURN = 0.025; // gentle curves while wandering
 const FLEE_HEAD_TURN = 0.06; // sharper turns while fleeing
-const SLIP_HEAD_TURN = 0.1; // sharpest turns while slipping away
-
-// in a slip, the head turns around if it has less room than this, in pixels, before the next wall
-const EDGE_MARGIN = 150;
 
 // how far from a wall, in pixels, the head and body start being pushed away from it
 const WALL_LOOK_DISTANCE = 200;
@@ -103,18 +99,8 @@ const WANDER_COOLDOWN = 0.4;
 // so getWallPadding sets it at the start and again on every resize
 let WALL_PADDING = 0;
 
-// how long the dragon slips away after bumping a wall, in seconds
-const SLIP_TIME = 0.4;
-
-// how fast the dragon slips, in pixels per frame
-const SLIP_SPEED = 6;
-
 // the shortest time between two bumps, in seconds
 const BUMP_COOLDOWN = 0.5;
-
-// on a single wall, how much the slip points away from the wall for every 1 along it.
-// less than 1, so the slip is mostly along the wall
-const SLIP_AWAY_AMOUNT = 0.4;
 
 // how long the dragon squashes when it bumps a wall: this long in, then this long back out,
 // all together, in seconds
@@ -333,13 +319,6 @@ let dragonState = "wander";
 
 // how long the dragon has been in its current state, in seconds
 let stateTime = 0;
-
-// how much of the current slip is left, in seconds. 0 or less means not slipping
-let slipTimeLeft = 0;
-
-// the direction of the current slip, as an arrow of length 1
-let slipDirectionX = 0;
-let slipDirectionY = 0;
 
 // whether the head was touching a wall on the last frame
 let wasTouchingWall = false;
@@ -1051,12 +1030,7 @@ async function init() {
     // because it leads; the body only nudges, so the dragon turns before its tail goes off screen
     const push = { x: 0, y: 0 };
     addWallPush(push, headX, headY, 1);
-    addWallPush(
-      push,
-      middle.x * rope.scale.x,
-      middle.y * rope.scale.y,
-      0.3,
-    );
+    addWallPush(push, middle.x * rope.scale.x, middle.y * rope.scale.y, 0.3);
     addWallPush(push, tail.x * rope.scale.x, tail.y * rope.scale.y, 0.15);
 
     isWallPushActive = push.x !== 0 || push.y !== 0;
@@ -1239,37 +1213,11 @@ async function init() {
     head.scale.set(headMirror * headScale, headScale);
   }
 
-  // starts the slip timer and picks the one direction used for the whole slip
+  // plays the bump sound and the squash. steerAwayFromWalls already turns the head
+  // away from the wall, so the bump does not change the direction
   function startBump() {
-    slipTimeLeft = SLIP_TIME;
     timeSinceBump = 0;
     bumpSound.play();
-
-    const normal = wallNormal();
-    let directionX = normal.x;
-    let directionY = normal.y;
-
-    // in a corner both are already set, which points straight out of the corner.
-    // on a single wall one of them is 0, and that is the axis that runs along the wall
-    if (normal.y === 0) {
-      // left or right wall: go up or down, and a little away from the wall
-      directionX = normal.x * SLIP_AWAY_AMOUNT;
-      // the floor covers the bottom of the window, so the usable height stops at its top
-      directionY = slipAlongWall(
-        headY,
-        hoopOnScreen().y,
-        window.innerHeight - FLOOR_THICKNESS,
-      );
-    } else if (normal.x === 0) {
-      // top or bottom wall: go left or right, and a little away from the wall
-      directionX = slipAlongWall(headX, hoopOnScreen().x, window.innerWidth);
-      directionY = normal.y * SLIP_AWAY_AMOUNT;
-    }
-
-    // make the arrow length 1, so every slip has the same speed
-    const length = Math.sqrt(directionX * directionX + directionY * directionY);
-    slipDirectionX = directionX / length;
-    slipDirectionY = directionY / length;
 
     // start the squash again from nothing: stop one that is still running,
     // go to 0, then up to 1 and back to 0. yoyo plays the tween backwards after it ends,
@@ -1367,21 +1315,14 @@ async function init() {
 
     updateDragonState(deltaSeconds);
 
-    // decide where the dragon wants to go, then steer the head that way.
-    // a slip takes over from both states until it runs out
-    // the wall steering is skipped during a slip, because the slip already
-    // points away from the wall it bumped
+    // decide where the dragon wants to go, then steer the head that way
     let desired;
-    if (slipTimeLeft > 0) {
-      desired = slipVelocity();
-      isWallPushActive = false;
-    } else if (dragonState === "flee") {
+    if (dragonState === "flee") {
       desired = steerAwayFromWalls(fleeVelocity());
     } else {
       desired = steerAwayFromWalls(wanderVelocity());
     }
     moveHead(desired, ticker.deltaTime);
-    updateSlip(deltaSeconds);
 
     // after the head has moved, so nothing later in the frame can undo it
     keepHeadOutOfHoop();
@@ -1617,50 +1558,6 @@ function wallNormal() {
   return normal;
 }
 
-// picks which way to slip along a wall: 1 (right or down) or -1 (left or up).
-// head and hoop are positions along the wall, and size is the window's length that way
-function slipAlongWall(head, hoop, size) {
-  // away from the hoop
-  let direction = 1;
-  if (head < hoop) {
-    direction = -1;
-  }
-
-  // how far the head can still go that way before reaching the next wall
-  let room = size - WALL_PADDING - head;
-  if (direction === -1) {
-    room = head - WALL_PADDING;
-  }
-
-  // too close to a corner, so go the other way
-  if (room < EDGE_MARGIN) {
-    direction = -direction;
-  }
-
-  return direction;
-}
-
-// returns the velocity of the current slip, as { x, y }
-function slipVelocity() {
-  return {
-    x: slipDirectionX * SLIP_SPEED,
-    y: slipDirectionY * SLIP_SPEED,
-  };
-}
-
-// counts the slip down, and hands the heading back to the wander when it ends
-function updateSlip(deltaSeconds) {
-  if (slipTimeLeft <= 0) {
-    return;
-  }
-
-  slipTimeLeft = slipTimeLeft - deltaSeconds;
-
-  if (slipTimeLeft <= 0) {
-    wanderAngle = Math.atan2(headVy, headVx);
-  }
-}
-
 // switches the dragon to a new state. does nothing if it is already in that state,
 // so it is safe to call every frame
 function setDragonState(newState) {
@@ -1699,9 +1596,9 @@ function wanderVelocity() {
 // deltaTime is 1 on a normal frame, so multiplying by it keeps the speed
 // the same on fast and slow screens
 function moveHead(desired, deltaTime) {
-  // wandering changes speed gently, fleeing and slipping change it quickly
+  // wandering changes speed gently, fleeing changes it quickly
   let ease = STEER_EASE;
-  if (dragonState === "flee" || slipTimeLeft > 0) {
+  if (dragonState === "flee") {
     ease = FLEE_EASE;
   }
 
@@ -1726,9 +1623,7 @@ function moveHead(desired, deltaTime) {
   } else {
     // the most the heading may turn this frame depends on the state
     let maxTurn = WANDER_HEAD_TURN;
-    if (slipTimeLeft > 0) {
-      maxTurn = SLIP_HEAD_TURN;
-    } else if (dragonState === "flee") {
+    if (dragonState === "flee") {
       maxTurn = FLEE_HEAD_TURN;
     }
 
