@@ -55,11 +55,13 @@ const WANDER_START_WOBBLE = 0.3;
 
 // the body ripples from side to side like a swimming eel, while the head stays on its path.
 // how far the body sways sideways at the tail, as a share of the body's thickness
-const RIPPLE_SIZE = 0.3;
+const RIPPLE_SIZE = 0.4;
 // how many waves fit along the body
 const RIPPLE_WAVES = 1;
 // how fast the wave travels down the body, in radians per second
 const RIPPLE_SPEED = 3;
+// the bend of the whole body, in radians, at which the ripple has faded out completely
+const RIPPLE_BEND_LIMIT = Math.PI / 2;
 
 // the tightest circle the head may turn on, as a multiple of the body's thickness on screen.
 // a bend tighter than the body is thick folds the rope mesh into a blocky twist
@@ -1217,6 +1219,21 @@ async function init() {
     }
 
     const lastIndex = points.length - 1;
+
+    // how curled the body is: the gap between the head's direction and the tail's direction.
+    // a curled body already bends, so a full sway would tighten the tail into a loop
+    // that crushes the mesh; a straight body ripples fully
+    const headAngle = Math.atan2(points[6].y - points[0].y, points[6].x - points[0].x);
+    const tailAngle = Math.atan2(
+      points[lastIndex].y - points[lastIndex - 6].y,
+      points[lastIndex].x - points[lastIndex - 6].x
+    );
+    const gap = tailAngle - headAngle;
+    // take the short way around, so the bend is never more than half a turn
+    const bend = Math.abs(Math.atan2(Math.sin(gap), Math.cos(gap)));
+    // 1 when straight, falling to 0 at the bend limit
+    const rippleShare = Math.max(0, 1 - bend / RIPPLE_BEND_LIMIT);
+
     for (let i = 1; i <= lastIndex; i++) {
       // the tail has no next point, so it uses itself instead
       const previous = copies[i - 1];
@@ -1245,7 +1262,8 @@ async function init() {
         Math.sin(rippleTime * RIPPLE_SPEED - along * RIPPLE_WAVES * 2 * Math.PI) *
         RIPPLE_SIZE *
         bodyThickness() *
-        along;
+        along *
+        rippleShare;
 
       // points live in rope units, so turn the push back from screen pixels
       const offsetX = (sideX * push) / rope.scale.x;
