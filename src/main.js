@@ -53,14 +53,13 @@ const WANDER_TURN = 0.03;
 // so the dragon starts by swimming head first away from its own body
 const WANDER_START_WOBBLE = 0.3;
 
-// the wandering dragon ripples gently from side to side, like a swimming eel.
-// the angle is how far the ripple turns it at most, in radians;
-// the speed is how fast the ripple swings, in radians per second.
-// the ripple turns the heading at most ANGLE * SPEED radians per second, and that must
-// stay below the head's turn limit (speed divided by bodyThickness() * TURN_RADIUS_SHARE),
-// or the head cannot follow the wave and the body folds
-const WANDER_WEAVE_ANGLE = 0.35;
-const WANDER_WEAVE_SPEED = 1.9;
+// the body ripples from side to side like a swimming eel, while the head stays on its path.
+// how far the body sways sideways at the tail, as a share of the body's thickness
+const RIPPLE_SIZE = 0.3;
+// how many waves fit along the body
+const RIPPLE_WAVES = 1;
+// how fast the wave travels down the body, in radians per second
+const RIPPLE_SPEED = 3;
 
 // the tightest circle the head may turn on, as a multiple of the body's thickness on screen.
 // a bend tighter than the body is thick folds the rope mesh into a blocky twist
@@ -316,8 +315,8 @@ let headVy = 0;
 // the head faces at the start; the random part is -WANDER_START_WOBBLE to +WANDER_START_WOBBLE
 let wanderAngle = Math.PI + (Math.random() * 2 - 1) * WANDER_START_WOBBLE;
 
-// a clock for the ripple, in seconds. it only feeds the sine wave in addWeave
-let weaveTime = 0;
+// a clock for the ripple, in seconds. it only feeds the sine wave in addRipple
+let rippleTime = 0;
 
 // what the dragon is doing right now: either "wander" or "flee"
 let dragonState = "wander";
@@ -554,6 +553,9 @@ async function init() {
       new Point(headX / startScale + i * spacing, headY / startScale),
     );
   }
+
+  // how far each point was pushed sideways by the ripple last frame, in rope units
+  const rippleOffsets = [];
 
   // where the head is drawn, in screen pixels. it trails the real head (headX, headY),
   // which the behavior code keeps using. it starts on the real head
@@ -1193,6 +1195,69 @@ async function init() {
     rope.scale.set(newScale);
   }
 
+  // the body must follow the real path, so last frame's sway is taken off before the follow step
+  function removeRipple(points) {
+    for (let i = 0; i < points.length; i++) {
+      // nothing is saved yet on the very first frame
+      if (rippleOffsets[i] === undefined) {
+        continue;
+      }
+      points[i].x = points[i].x - rippleOffsets[i].x;
+      points[i].y = points[i].y - rippleOffsets[i].y;
+    }
+  }
+
+  // pushes each body point sideways along a sine wave that travels from head to tail.
+  // the copies matter, because one point's push must not change the direction used for the next point
+  function addRipple(points) {
+    // copy where every point is right now, before any of them moves
+    const copies = [];
+    for (let i = 0; i < points.length; i++) {
+      copies.push({ x: points[i].x, y: points[i].y });
+    }
+
+    const lastIndex = points.length - 1;
+    for (let i = 1; i <= lastIndex; i++) {
+      // the tail has no next point, so it uses itself instead
+      const previous = copies[i - 1];
+      const next = copies[Math.min(i + 1, lastIndex)];
+
+      // the body's direction here, in screen pixels
+      const dx = (next.x - previous.x) * rope.scale.x;
+      const dy = (next.y - previous.y) * rope.scale.y;
+      const length = Math.sqrt(dx * dx + dy * dy);
+
+      // skip if the neighbors are on top of each other (no direction to use)
+      if (length === 0) {
+        rippleOffsets[i] = { x: 0, y: 0 };
+        continue;
+      }
+
+      // a quarter turn of the direction gives the sideways direction
+      const sideX = -dy / length;
+      const sideY = dx / length;
+
+      // 0 at the head, 1 at the tail, so the head stays still and the tail sways most
+      const along = i / lastIndex;
+
+      // the wave moves down the body over time; the push is in screen pixels
+      const push =
+        Math.sin(rippleTime * RIPPLE_SPEED - along * RIPPLE_WAVES * 2 * Math.PI) *
+        RIPPLE_SIZE *
+        bodyThickness() *
+        along;
+
+      // points live in rope units, so turn the push back from screen pixels
+      const offsetX = (sideX * push) / rope.scale.x;
+      const offsetY = (sideY * push) / rope.scale.y;
+      points[i].x = copies[i].x + offsetX;
+      points[i].y = copies[i].y + offsetY;
+
+      // remember it, so removeRipple can take it off next frame
+      rippleOffsets[i] = { x: offsetX, y: offsetY };
+    }
+  }
+
   // puts the head picture on the neck, turns it to face along the body, and sizes it
   function updateHead() {
     // the drawn head is where point 0 sits on screen, so the neck always meets the body
@@ -1319,7 +1384,7 @@ async function init() {
     updateDragonState(deltaSeconds);
 
     // keep the ripple clock running
-    weaveTime = weaveTime + deltaSeconds;
+    rippleTime = rippleTime + deltaSeconds;
 
     // decide where the dragon wants to go, then steer the head that way
     let desired;
@@ -1327,8 +1392,6 @@ async function init() {
       desired = steerAwayFromWalls(fleeVelocity());
     } else {
       desired = steerAwayFromWalls(wanderVelocity());
-      // after the walls, so the wall steering never stores the ripple in wanderAngle
-      desired = addWeave(desired);
     }
     moveHead(desired, ticker.deltaTime);
 
@@ -1358,10 +1421,14 @@ async function init() {
     // the points live inside the scaled rope, so convert the drawn head from screen pixels into rope units
     points[0].x = drawnHeadX / rope.scale.x;
     points[0].y = drawnHeadY / rope.scale.y;
+    removeRipple(points);
     pullBodyBehindHead(points, squashedSpacing);
 
     // after the follow step, so it rounds off the corners that step just made
     smoothBodyPoints(points);
+
+    // last, so the sway is only drawn and never changes the path the body follows
+    addRipple(points);
 
     // after the body and its scale are final for this frame, so the head sits on the neck
     updateHead();
@@ -1604,32 +1671,6 @@ function wanderVelocity() {
   return {
     x: Math.cos(wanderAngle) * WANDER_SPEED,
     y: Math.sin(wanderAngle) * WANDER_SPEED,
-  };
-}
-
-// returns the desired velocity turned a little to one side, swinging back and forth over time.
-// the turn is only added on top: it is never saved in wanderAngle, or the heading would drift
-function addWeave(desired) {
-  // sin swings smoothly between -1 and 1, so the turn swings between
-  // -WANDER_WEAVE_ANGLE and +WANDER_WEAVE_ANGLE
-  let weave = Math.sin(weaveTime * WANDER_WEAVE_SPEED) * WANDER_WEAVE_ANGLE;
-
-  // near a wall the wall steering decides the heading,
-  // so the ripple must not turn the head back toward the wall
-  const push = { x: 0, y: 0 };
-  addWallPush(push, headX, headY, 1);
-  const wallShare = Math.min(
-    1,
-    Math.sqrt(push.x * push.x + push.y * push.y) * 3,
-  );
-  weave = weave * (1 - wallShare);
-
-  // the same speed, with the heading turned by the weave
-  const speed = Math.sqrt(desired.x * desired.x + desired.y * desired.y);
-  const angle = Math.atan2(desired.y, desired.x) + weave;
-  return {
-    x: Math.cos(angle) * speed,
-    y: Math.sin(angle) * speed,
   };
 }
 
