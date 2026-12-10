@@ -53,6 +53,12 @@ const WANDER_TURN = 0.03;
 // so the dragon starts by swimming head first away from its own body
 const WANDER_START_WOBBLE = 0.3;
 
+// the wandering dragon ripples gently from side to side, like a swimming eel.
+// the angle is how far the ripple turns it at most, in radians;
+// the speed is how fast the ripple swings, in radians per second
+const WANDER_WEAVE_ANGLE = 0.1;
+const WANDER_WEAVE_SPEED = 3;
+
 // the tightest circle the head may turn on, as a multiple of the body's thickness on screen.
 // a bend tighter than the body is thick folds the rope mesh into a blocky twist
 const TURN_RADIUS_SHARE = 1.5;
@@ -306,6 +312,9 @@ let headVy = 0;
 // the direction the dragon wants to wander in, in radians. Math.PI points left, the way
 // the head faces at the start; the random part is -WANDER_START_WOBBLE to +WANDER_START_WOBBLE
 let wanderAngle = Math.PI + (Math.random() * 2 - 1) * WANDER_START_WOBBLE;
+
+// a clock for the ripple, in seconds. it only feeds the sine wave in addWeave
+let weaveTime = 0;
 
 // what the dragon is doing right now: either "wander" or "flee"
 let dragonState = "wander";
@@ -1306,12 +1315,17 @@ async function init() {
 
     updateDragonState(deltaSeconds);
 
+    // keep the ripple clock running
+    weaveTime = weaveTime + deltaSeconds;
+
     // decide where the dragon wants to go, then steer the head that way
     let desired;
     if (dragonState === "flee") {
       desired = steerAwayFromWalls(fleeVelocity());
     } else {
       desired = steerAwayFromWalls(wanderVelocity());
+      // after the walls, so the wall steering never stores the ripple in wanderAngle
+      desired = addWeave(desired);
     }
     moveHead(desired, ticker.deltaTime);
 
@@ -1587,6 +1601,22 @@ function wanderVelocity() {
   return {
     x: Math.cos(wanderAngle) * WANDER_SPEED,
     y: Math.sin(wanderAngle) * WANDER_SPEED,
+  };
+}
+
+// returns the desired velocity turned a little to one side, swinging back and forth over time.
+// the turn is only added on top: it is never saved in wanderAngle, or the heading would drift
+function addWeave(desired) {
+  // sin swings smoothly between -1 and 1, so the turn swings between
+  // -WANDER_WEAVE_ANGLE and +WANDER_WEAVE_ANGLE
+  const weave = Math.sin(weaveTime * WANDER_WEAVE_SPEED) * WANDER_WEAVE_ANGLE;
+
+  // the same speed, with the heading turned by the weave
+  const speed = Math.sqrt(desired.x * desired.x + desired.y * desired.y);
+  const angle = Math.atan2(desired.y, desired.x) + weave;
+  return {
+    x: Math.cos(angle) * speed,
+    y: Math.sin(angle) * speed,
   };
 }
 
