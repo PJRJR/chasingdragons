@@ -13,3 +13,34 @@ body,
 canvas {
   cursor: none;
 }
+
+/* the title screen's button. it never sets display, so the hidden attribute still hides it */
+#begin-button {
+  /* fixed and centered in the window; z-index keeps it above the canvas */
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 1;
+
+  padding: 16px 32px;
+  font-size: 24px;
+  color: #00a86b;
+  background: #000;
+  border: 2px solid #00a86b;
+
+  /* the net is hidden on the title screen, so show a normal pointer here */
+  cursor: pointer;
+}
+
+/* swap the colors on hover so it is clear the button can be pressed */
+#begin-button:hover {
+  color: #000;
+  background: #00a86b;
+}
+
+/* a ring that shows when the button is reached with the Tab key */
+#begin-button:focus-visible {
+  outline: 3px solid #fff;
+  outline-offset: 4px;
+}

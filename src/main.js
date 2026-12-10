@@ -8,6 +8,7 @@ import {
   Point,
   Sprite,
   Text,
+  TilingSprite,
   VERSION,
 } from "pixi.js";
 import gsap from "gsap";
@@ -91,7 +92,7 @@ const FLEE_EXIT_DISTANCE = 380;
 // how many head widths the middle of the hoop must stay from the head's center.
 // a little under one head width, so the net can get close without touching the head.
 // safeRadius() turns this into pixels, because the head's size changes with the window
-const SAFE_HEAD_WIDTHS = 0.85;
+const SAFE_HEAD_WIDTHS = 1;
 
 // the shortest time a flee may last, in seconds
 const MIN_FLEE_TIME = 0.8;
@@ -279,6 +280,14 @@ const BUMP_VOLUME = 0.2;
 // how loud the quiet background loop plays, low so it stays under every other sound
 const AMBIENT_VOLUME = 0.2;
 
+// the title screen's background: the jade scale repeated across the whole window.
+// how see-through it is (0 = invisible, 1 = solid), kept faint so the button stands out
+const TITLE_PATTERN_ALPHA = 0.08;
+// how big each repeated scale is, as a share of the picture's own size
+const TITLE_PATTERN_SCALE = 0.5;
+// how fast the pattern drifts, in pixels per frame
+const TITLE_PATTERN_SPEED = 0.3;
+
 // true only during the fast sweep, the one part of the swing that will be able to catch things
 let isSweeping = false;
 
@@ -302,6 +311,10 @@ let unsteppedTime = 0;
 
 // false until the first click, then true for the rest of the visit
 let hasWoken = false;
+
+// which part of the visit we are in: "title" (the start screen) or "playing".
+// later stages will add "intro" and "outro". only setGamePhase changes it
+let gamePhase = "title";
 
 // where the dragon's head is, in screen pixels. it starts in the middle of the screen
 let headX = window.innerWidth / 2;
@@ -532,6 +545,32 @@ async function init() {
     "/assets/images/chasingdragons-scale-jade.png",
   );
 
+  // the head and net pictures load here too, with the others. Pixi starts drawing as soon
+  // as the app is ready, so waiting for a picture after something is on stage would show
+  // the game for a moment before the title screen is set up
+  const headTexture = await Assets.load(
+    "/assets/images/chasingdragons-head.png",
+  );
+  const netTexture = await Assets.load("/assets/images/chasingdragons-net.png");
+
+  // the title screen's pattern. it is added to the stage first, so it draws behind everything.
+  // a TilingSprite repeats one picture over and over to fill its whole size
+  const titlePattern = new TilingSprite({
+    texture: scaleTexture,
+    width: app.screen.width,
+    height: app.screen.height,
+  });
+  titlePattern.alpha = TITLE_PATTERN_ALPHA;
+  titlePattern.tileScale.set(TITLE_PATTERN_SCALE);
+  app.stage.addChild(titlePattern);
+
+  // keep the pattern filling the window. the renderer's resize comes after the canvas
+  // has its new size, like the score's placeScore below
+  app.renderer.on("resize", () => {
+    titlePattern.width = app.screen.width;
+    titlePattern.height = app.screen.height;
+  });
+
   // spread the points so the whole picture fits along the rope without stretching.
   // these are picture pixels; the rope's scale (below) turns them into screen size.
   // getDragonScale makes the whole rope bigger by DRAGON_THICKNESS_SCALE to thicken it,
@@ -568,9 +607,6 @@ async function init() {
 
   // the head is a separate picture. it is added right after the rope, so it draws
   // above the body and below everything added later (floor, scales, score, net)
-  const headTexture = await Assets.load(
-    "/assets/images/chasingdragons-head.png",
-  );
   const head = new Sprite(headTexture);
   head.anchor.set(HEAD_ANCHOR_X, HEAD_ANCHOR_Y);
 
@@ -831,8 +867,7 @@ async function init() {
     }
   });
 
-  // load the net picture and make a sprite from it
-  const netTexture = await Assets.load("/assets/images/chasingdragons-net.png");
+  // make the net sprite from the picture loaded at the top
   const net = new Sprite(netTexture);
 
   // anchor is a fraction of the picture (0 to 1), so divide the pixel position by the picture size.
@@ -1186,10 +1221,13 @@ async function init() {
     // how curled the body is: the gap between the head's direction and the tail's direction.
     // a curled body already bends, so a full sway would tighten the tail into a loop
     // that crushes the mesh; a straight body ripples fully
-    const headAngle = Math.atan2(points[6].y - points[0].y, points[6].x - points[0].x);
+    const headAngle = Math.atan2(
+      points[6].y - points[0].y,
+      points[6].x - points[0].x,
+    );
     const tailAngle = Math.atan2(
       points[lastIndex].y - points[lastIndex - 6].y,
-      points[lastIndex].x - points[lastIndex - 6].x
+      points[lastIndex].x - points[lastIndex - 6].x,
     );
     const gap = tailAngle - headAngle;
     // take the short way around, so the bend is never more than half a turn
@@ -1222,7 +1260,9 @@ async function init() {
 
       // the wave moves down the body over time; the push is in screen pixels
       const push =
-        Math.sin(rippleTime * RIPPLE_SPEED - along * RIPPLE_WAVES * 2 * Math.PI) *
+        Math.sin(
+          rippleTime * RIPPLE_SPEED - along * RIPPLE_WAVES * 2 * Math.PI,
+        ) *
         RIPPLE_SIZE *
         bodyThickness() *
         along *
@@ -1321,13 +1361,12 @@ async function init() {
   // the timeline is handed checkCatches so it can call it during the sweep
   const swing = buildSwingTimeline(net, checkCatches);
 
-  // a click anywhere swings the net, unless it is still swinging or has only just finished
+  // a click anywhere swings the net, unless it is still swinging or has only just finished.
+  // clicks only count while playing, so nothing swings on the title screen
   window.addEventListener("click", () => {
-    // remember whether this is the very first click, before wakeDragon changes hasWoken
-    const isFirstClick = !hasWoken;
-
-    // first, before any check that could stop early, so the very first click always counts
-    wakeDragon();
+    if (gamePhase !== "playing") {
+      return;
+    }
 
     // performance.now() is in milliseconds, so divide by 1000 to get seconds
     const now = performance.now() / 1000;
@@ -1343,13 +1382,43 @@ async function init() {
     // restart rewinds to the beginning and plays
     swing.restart();
 
-    // the first click only wakes the dragon, so the wake sound is not covered by a swish
-    if (!isFirstClick) {
-      // delayedCall waits SWISH_DELAY seconds, then calls the function it is given
-      gsap.delayedCall(SWISH_DELAY, () => {
-        playOneOf(swishSounds);
-      });
-    }
+    // delayedCall waits SWISH_DELAY seconds, then calls the function it is given
+    gsap.delayedCall(SWISH_DELAY, () => {
+      playOneOf(swishSounds);
+    });
+  });
+
+  // the button on the title screen, from index.html
+  const beginButton = document.getElementById("begin-button");
+
+  // changes the phase and shows only what belongs to it. it lives inside init
+  // because it needs the pictures made here
+  function setGamePhase(newPhase) {
+    gamePhase = newPhase;
+
+    const isTitle = gamePhase === "title";
+
+    // the title screen shows only the pattern and the button
+    titlePattern.visible = isTitle;
+    beginButton.hidden = !isTitle;
+
+    // the game's pictures show only while playing
+    rope.visible = !isTitle;
+    head.visible = !isTitle;
+    floorShape.visible = !isTitle;
+    scaleLayer.visible = !isTitle;
+    scoreText.visible = !isTitle;
+    net.visible = !isTitle;
+  }
+
+  beginButton.addEventListener("click", (event) => {
+    // the button sits on the page, so this click would carry on up to the window's
+    // click listener above. by then the phase is "playing", so it would swing the net.
+    // stopPropagation ends the click here
+    event.stopPropagation();
+
+    wakeDragon();
+    setGamePhase("playing");
   });
 
   // Pixi hands the ticker to this function. ticker.deltaTime is 1 on a normal 60 fps frame,
@@ -1359,8 +1428,19 @@ async function init() {
     // so divide by 1000 to get seconds for the state timers
     const deltaSeconds = ticker.deltaMS / 1000;
 
-    // measure the hoop first, so the flee below can use its speed
+    // measure the hoop first, so the flee below can use its speed.
+    // it runs in every phase, so the last hoop position stays fresh and the
+    // first playing frame does not see one huge jump as a fast net
     updateHoopSpeed(ticker.deltaTime);
+
+    // on the title screen only the pattern moves; return skips the rest of the game
+    if (gamePhase === "title") {
+      titlePattern.tilePosition.x =
+        titlePattern.tilePosition.x + TITLE_PATTERN_SPEED * ticker.deltaTime;
+      titlePattern.tilePosition.y =
+        titlePattern.tilePosition.y + TITLE_PATTERN_SPEED * ticker.deltaTime;
+      return;
+    }
 
     updateDragonState(deltaSeconds);
 
@@ -1429,6 +1509,10 @@ async function init() {
 
     removeLostScales(deltaSeconds);
   });
+
+  // last, once every picture has loaded and every click listener is ready,
+  // so the button cannot be pressed before the game can respond
+  setGamePhase("title");
 }
 
 // returns a random wait between SHED_MIN_TIME and SHED_MAX_TIME, in seconds
