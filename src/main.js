@@ -46,9 +46,12 @@ const STEER_EASE = 0.08;
 // it is much bigger, so the dragon turns away from the net almost at once
 const FLEE_EASE = 0.3;
 
-// the largest random change to the wander heading per frame, in radians.
-// the turn away from an edge uses this same limit, so it is just as gentle
+// the largest random change to the wander heading per frame, in radians
 const WANDER_TURN = 0.03;
+
+// the starting wander heading points left, give or take up to this many radians,
+// so the dragon starts by swimming head first away from its own body
+const WANDER_START_WOBBLE = 0.3;
 
 // the most the head's heading may turn in one frame, in radians, in each state.
 // turning the heading (instead of blending velocities) means the head never stops or reverses
@@ -56,8 +59,17 @@ const WANDER_HEAD_TURN = 0.025; // gentle curves while wandering
 const FLEE_HEAD_TURN = 0.06; // sharper turns while fleeing
 const SLIP_HEAD_TURN = 0.1; // sharpest turns while slipping away
 
-// how close to an edge the head may get, in pixels, before it starts turning back
+// in a slip, the head turns around if it has less room than this, in pixels, before the next wall
 const EDGE_MARGIN = 150;
+
+// how far from a wall, in pixels, the head and body start being pushed away from it
+const WALL_LOOK_DISTANCE = 200;
+
+// how strong the wall push is compared to the desired direction (which has length 1)
+const WALL_PUSH = 2.5;
+
+// while a wall push is active, the head can turn at least this tightly: a circle of this radius, in pixels
+const WALL_TURN_RADIUS = 100;
 
 // how fast the dragon flees, in pixels per frame
 const FLEE_SPEED = 7;
@@ -86,7 +98,7 @@ const MIN_FLEE_TIME = 0.8;
 // how long the dragon must wander, in seconds, before it may flee again
 const WANDER_COOLDOWN = 0.4;
 
-// how far inside each edge the head stops, in pixels: half the body's thickness on screen.
+// how far inside each edge the head stops, in pixels: half the head's size on screen.
 // it is "let" and not "const" because the thickness changes with the window width,
 // so getWallPadding sets it at the start and again on every resize
 let WALL_PADDING = 0;
@@ -308,8 +320,13 @@ let headY = window.innerHeight / 2;
 let headVx = 0;
 let headVy = 0;
 
-// the direction the dragon wants to wander in, in radians. it starts as a random direction
-let wanderAngle = Math.random() * Math.PI * 2;
+// the direction the dragon wants to wander in, in radians. Math.PI points left, the way
+// the head faces at the start; the random part is -WANDER_START_WOBBLE to +WANDER_START_WOBBLE
+let wanderAngle = Math.PI + (Math.random() * 2 - 1) * WANDER_START_WOBBLE;
+
+// true on frames when steerAwayFromWalls is pushing the dragon away from a wall,
+// so moveHead knows to allow tighter turns
+let isWallPushActive = false;
 
 // what the dragon is doing right now: either "wander" or "flee"
 let dragonState = "wander";
@@ -543,10 +560,15 @@ async function init() {
     (BODY_POINT_COUNT - 1) /
     DRAGON_THICKNESS_SCALE;
 
-  // start every point in a straight line, one spacing apart
+  // start every point in a straight line, one spacing apart, with the head at the
+  // screen center and the body to its right. points are in rope units, so the head's
+  // screen position is divided by the rope's starting scale
+  const startScale = getDragonScale(texture);
   const points = [];
   for (let i = 0; i < BODY_POINT_COUNT; i++) {
-    points.push(new Point(i * spacing, 0));
+    points.push(
+      new Point(headX / startScale + i * spacing, headY / startScale),
+    );
   }
 
   // where the head is drawn, in screen pixels. it trails the real head (headX, headY),
@@ -997,37 +1019,6 @@ async function init() {
       directionY = awayY / awayLength;
     }
 
-    const isNearEdge =
-      headX < EDGE_MARGIN ||
-      headX > window.innerWidth - EDGE_MARGIN ||
-      headY < EDGE_MARGIN ||
-      headY > window.innerHeight - EDGE_MARGIN;
-
-    if (isNearEdge) {
-      // the arrow from the head to the middle of the screen, also made length 1
-      const centerX = window.innerWidth / 2 - headX;
-      const centerY = window.innerHeight / 2 - headY;
-      const centerLength = Math.sqrt(centerX * centerX + centerY * centerY);
-
-      // adding the two arrows gives a direction halfway between "away from the net"
-      // and "back toward the middle". the part that pushes into the edge is cancelled
-      // and the part that runs along the edge is kept, so the dragon slides along it
-      if (centerLength > 0) {
-        directionX = directionX + centerX / centerLength;
-        directionY = directionY + centerY / centerLength;
-      }
-
-      // two arrows added together are no longer length 1, so fix the length again.
-      // without this the dragon would slow down or speed up near the edges
-      const sumLength = Math.sqrt(
-        directionX * directionX + directionY * directionY,
-      );
-      if (sumLength > 0) {
-        directionX = directionX / sumLength;
-        directionY = directionY / sumLength;
-      }
-    }
-
     // the dragon always flees a little faster than the hoop is moving,
     // and never slower than FLEE_SPEED
     let fleeSpeed = hoopSpeed * NET_SPEED_MATCH;
@@ -1039,6 +1030,59 @@ async function init() {
     return {
       x: directionX * fleeSpeed,
       y: directionY * fleeSpeed,
+    };
+  }
+
+  // bends the desired velocity away from any wall the head or body is getting close to,
+  // long before the head reaches it, so the whole dragon stays in view.
+  // the speed stays the same, so the dragon never slows down near a wall
+  function steerAwayFromWalls(desired) {
+    const speed = Math.sqrt(desired.x * desired.x + desired.y * desired.y);
+    if (speed === 0) {
+      isWallPushActive = false;
+      return desired;
+    }
+
+    // the middle and tail points, turned from rope units into screen pixels
+    const middle = points[Math.floor(points.length / 2)];
+    const tail = points[points.length - 1];
+
+    // add up the pushes from the head, middle and tail. the head matters most,
+    // because it leads; the body only nudges, so the dragon turns before its tail goes off screen
+    const push = { x: 0, y: 0 };
+    addWallPush(push, headX, headY, 1);
+    addWallPush(
+      push,
+      middle.x * rope.scale.x,
+      middle.y * rope.scale.y,
+      0.3,
+    );
+    addWallPush(push, tail.x * rope.scale.x, tail.y * rope.scale.y, 0.15);
+
+    isWallPushActive = push.x !== 0 || push.y !== 0;
+    if (!isWallPushActive) {
+      return desired;
+    }
+
+    // the desired direction (length 1) plus the push
+    const directionX = desired.x / speed + push.x * WALL_PUSH;
+    const directionY = desired.y / speed + push.y * WALL_PUSH;
+    const length = Math.sqrt(directionX * directionX + directionY * directionY);
+
+    // the push exactly cancelled the desired direction, so there is no direction to use
+    if (length === 0) {
+      return desired;
+    }
+
+    // keep the wander heading in step, so next frame's wander starts from the new direction
+    if (dragonState === "wander") {
+      wanderAngle = Math.atan2(directionY, directionX);
+    }
+
+    // back to length 1, then stretched to the original speed
+    return {
+      x: (directionX / length) * speed,
+      y: (directionY / length) * speed,
     };
   }
 
@@ -1085,7 +1129,7 @@ async function init() {
     }
 
     // the same for the top and bottom edges, sliding left or right
-    if (headY < WALL_PADDING || headY > window.innerHeight - WALL_PADDING) {
+    if (headY < WALL_PADDING || headY > lowestHeadY()) {
       clampHead();
 
       const slide = slideDistance(headY - hoopPoint.y);
@@ -1175,7 +1219,12 @@ async function init() {
     if (normal.y === 0) {
       // left or right wall: go up or down, and a little away from the wall
       directionX = normal.x * SLIP_AWAY_AMOUNT;
-      directionY = slipAlongWall(headY, hoopOnScreen().y, window.innerHeight);
+      // the floor covers the bottom of the window, so the usable height stops at its top
+      directionY = slipAlongWall(
+        headY,
+        hoopOnScreen().y,
+        window.innerHeight - FLOOR_THICKNESS,
+      );
     } else if (normal.x === 0) {
       // top or bottom wall: go left or right, and a little away from the wall
       directionX = slipAlongWall(headX, hoopOnScreen().x, window.innerWidth);
@@ -1285,13 +1334,16 @@ async function init() {
 
     // decide where the dragon wants to go, then steer the head that way.
     // a slip takes over from both states until it runs out
+    // the wall steering is skipped during a slip, because the slip already
+    // points away from the wall it bumped
     let desired;
     if (slipTimeLeft > 0) {
       desired = slipVelocity();
+      isWallPushActive = false;
     } else if (dragonState === "flee") {
-      desired = fleeVelocity();
+      desired = steerAwayFromWalls(fleeVelocity());
     } else {
-      desired = wanderVelocity();
+      desired = steerAwayFromWalls(wanderVelocity());
     }
     moveHead(desired, ticker.deltaTime);
     updateSlip(deltaSeconds);
@@ -1454,10 +1506,44 @@ function getDragonScale(texture) {
   return lengthScale * DRAGON_THICKNESS_SCALE;
 }
 
-// returns half the body's thickness on screen, in pixels. the rope is as thick
-// as the picture is tall, shrunk or grown by the rope's scale
+// returns half the head's size on screen, in pixels. the head is bigger than the body,
+// so this keeps the whole head picture inside the window. the body is as thick as
+// the picture is tall, shrunk or grown by the rope's scale, and the head is
+// HEAD_SIZE_SHARE times that
 function getWallPadding(texture, rope) {
-  return (texture.height * rope.scale.y) / 2;
+  const bodyThickness = texture.height * rope.scale.y;
+  return (bodyThickness * HEAD_SIZE_SHARE) / 2;
+}
+
+// the lowest the head may go, in pixels. the floor covers the bottom FLOOR_THICKNESS
+// pixels, so the head stops WALL_PADDING above the floor's top instead of the window's bottom
+function lowestHeadY() {
+  return window.innerHeight - FLOOR_THICKNESS - WALL_PADDING;
+}
+
+// returns how hard a wall pushes a point that is "distance" pixels from it:
+// 0 at WALL_LOOK_DISTANCE or farther, growing to 1 at the wall (and past it)
+function wallPushStrength(distance) {
+  if (distance >= WALL_LOOK_DISTANCE) {
+    return 0;
+  }
+  if (distance <= 0) {
+    return 1;
+  }
+  return (WALL_LOOK_DISTANCE - distance) / WALL_LOOK_DISTANCE;
+}
+
+// adds one point's push away from all four walls to "push", scaled by weight.
+// x and y are the point's position in screen pixels
+function addWallPush(push, x, y, weight) {
+  // left wall pushes right, right wall pushes left
+  push.x = push.x + wallPushStrength(x - WALL_PADDING) * weight;
+  push.x =
+    push.x - wallPushStrength(window.innerWidth - WALL_PADDING - x) * weight;
+
+  // top wall pushes down, floor pushes up
+  push.y = push.y + wallPushStrength(y - WALL_PADDING) * weight;
+  push.y = push.y - wallPushStrength(lowestHeadY() - y) * weight;
 }
 
 // keeps the head at least WALL_PADDING inside every edge of the window
@@ -1471,8 +1557,8 @@ function clampHead() {
   if (headY < WALL_PADDING) {
     headY = WALL_PADDING;
   }
-  if (headY > window.innerHeight - WALL_PADDING) {
-    headY = window.innerHeight - WALL_PADDING;
+  if (headY > lowestHeadY()) {
+    headY = lowestHeadY();
   }
 }
 
@@ -1489,7 +1575,7 @@ function wallNormal() {
 
   if (headY <= WALL_PADDING) {
     normal.y = 1;
-  } else if (headY >= window.innerHeight - WALL_PADDING) {
+  } else if (headY >= lowestHeadY()) {
     normal.y = -1;
   }
 
@@ -1562,40 +1648,10 @@ function setDragonState(newState) {
 // returns the velocity the dragon would like to have right now, as { x, y }.
 // it always has the length WANDER_SPEED; only its direction changes
 function wanderVelocity() {
-  const isNearEdge =
-    headX < EDGE_MARGIN ||
-    headX > window.innerWidth - EDGE_MARGIN ||
-    headY < EDGE_MARGIN ||
-    headY > window.innerHeight - EDGE_MARGIN;
-
-  if (isNearEdge) {
-    // the direction from the head to the middle of the screen
-    const centerX = window.innerWidth / 2;
-    const centerY = window.innerHeight / 2;
-    const angleToCenter = Math.atan2(centerY - headY, centerX - headX);
-
-    // how far wanderAngle has to turn to point at the center.
-    // a plain subtraction can give the long way around (for example 350 degrees
-    // instead of -10). taking the sin and cos of the gap and feeding them back
-    // into atan2 always gives the short way, between -PI and PI
-    const gap = angleToCenter - wanderAngle;
-    let turn = Math.atan2(Math.sin(gap), Math.cos(gap));
-
-    // only turn a little each frame, so the dragon curves instead of snapping
-    if (turn > WANDER_TURN) {
-      turn = WANDER_TURN;
-    }
-    if (turn < -WANDER_TURN) {
-      turn = -WANDER_TURN;
-    }
-
-    wanderAngle = wanderAngle + turn;
-  } else {
-    // away from the edges, drift the heading by a small random amount.
-    // Math.random() is 0 to 1, so this gives -WANDER_TURN to +WANDER_TURN
-    const randomTurn = (Math.random() * 2 - 1) * WANDER_TURN;
-    wanderAngle = wanderAngle + randomTurn;
-  }
+  // drift the heading by a small random amount. steerAwayFromWalls handles the edges.
+  // Math.random() is 0 to 1, so this gives -WANDER_TURN to +WANDER_TURN
+  const randomTurn = (Math.random() * 2 - 1) * WANDER_TURN;
+  wanderAngle = wanderAngle + randomTurn;
 
   // turn the angle into an x and y speed
   return {
@@ -1640,9 +1696,22 @@ function moveHead(desired, deltaTime) {
     } else if (dragonState === "flee") {
       maxTurn = FLEE_HEAD_TURN;
     }
+
+    // near a wall, allow at least a turn around a circle of WALL_TURN_RADIUS.
+    // moving "speed" pixels along a circle of radius r turns by speed / r radians,
+    // so a fast flee gets a bigger turn and can still swing away in time
+    if (isWallPushActive) {
+      const wallTurn = currentSpeed / WALL_TURN_RADIUS;
+      if (maxTurn < wallTurn) {
+        maxTurn = wallTurn;
+      }
+    }
     maxTurn = maxTurn * deltaTime;
 
-    // the short way around, between -PI and PI (same trick as in wanderVelocity)
+    // the short way around, between -PI and PI.
+    // a plain subtraction can give the long way around (for example 350 degrees
+    // instead of -10). taking the sin and cos of the gap and feeding them back
+    // into atan2 always gives the short way
     const gap = wantedHeading - heading;
     let turn = Math.atan2(Math.sin(gap), Math.cos(gap));
 
