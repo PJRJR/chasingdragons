@@ -89,8 +89,9 @@ const FLEE_ENTER_DISTANCE = 220;
 const FLEE_EXIT_DISTANCE = 380;
 
 // how many head widths the middle of the hoop must stay from the head's center.
+// a little under one head width, so the net can get close without touching the head.
 // safeRadius() turns this into pixels, because the head's size changes with the window
-const SAFE_HEAD_WIDTHS = 1;
+const SAFE_HEAD_WIDTHS = 0.85;
 
 // the shortest time a flee may last, in seconds
 const MIN_FLEE_TIME = 0.8;
@@ -1050,30 +1051,6 @@ async function init() {
     // the push exactly cancelled the desired direction, so there is no direction to use
     if (length === 0) {
       return desired;
-    }
-
-    // the push nearly cancelled the desired direction. this happens when the net is on
-    // one side and a wall on the other: fleeing says "go into the wall", the wall says
-    // "come back", and the head gets pinned between them. so slide sideways along the wall
-    if (length < 0.3) {
-      // an arrow at a right angle to the push, so it runs along the wall
-      let sideX = -push.y;
-      let sideY = push.x;
-
-      // pick the side that heads toward the middle of the window, not into a corner
-      const toMiddleX = window.innerWidth / 2 - headX;
-      const toMiddleY = window.innerHeight / 2 - headY;
-      if (sideX * toMiddleX + sideY * toMiddleY < 0) {
-        sideX = -sideX;
-        sideY = -sideY;
-      }
-
-      // back to length 1, then stretched to the original speed
-      const sideLength = Math.sqrt(sideX * sideX + sideY * sideY);
-      return {
-        x: (sideX / sideLength) * speed,
-        y: (sideY / sideLength) * speed,
-      };
     }
 
     // keep the wander heading in step, so next frame's wander starts from the new direction
