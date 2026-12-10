@@ -15,6 +15,10 @@ import gsap from "gsap";
 import Matter from "matter-js";
 import { Howl } from "howler";
 
+// the folder the game is served from. Vite sets it: "/" while developing,
+// and "./" in the build (from vite.config.js), so the game also works inside a subfolder
+const BASE_URL = import.meta.env.BASE_URL;
+
 // short names for the Matter.js parts we use
 const Engine = Matter.Engine;
 const Bodies = Matter.Bodies;
@@ -401,7 +405,7 @@ const squash = { amount: 0 };
 // the wake sound. making the Howl starts loading the file right away,
 // but nothing is heard until play() is called
 const wakeSound = new Howl({
-  src: ["/assets/sounds/chasingdragons-wake.mp3"],
+  src: [BASE_URL + "assets/sounds/chasingdragons-wake.mp3"],
   volume: WAKE_VOLUME,
 
   // these two report whether the file was found and could be read
@@ -416,14 +420,14 @@ const wakeSound = new Howl({
 // two swish sounds, so swings do not all sound the same
 const swishSounds = [
   new Howl({
-    src: ["/assets/sounds/chasingdragons-swish1.mp3"],
+    src: [BASE_URL + "assets/sounds/chasingdragons-swish1.mp3"],
     volume: SWISH_VOLUME,
     onloaderror: (soundId, error) => {
       console.log("swish1 failed to load:", error);
     },
   }),
   new Howl({
-    src: ["/assets/sounds/chasingdragons-swish2.mp3"],
+    src: [BASE_URL + "assets/sounds/chasingdragons-swish2.mp3"],
     volume: SWISH_VOLUME,
     onloaderror: (soundId, error) => {
       console.log("swish2 failed to load:", error);
@@ -434,14 +438,14 @@ const swishSounds = [
 // two clink sounds, for a scale landing
 const clinkSounds = [
   new Howl({
-    src: ["/assets/sounds/chasingdragons-clink1.mp3"],
+    src: [BASE_URL + "assets/sounds/chasingdragons-clink1.mp3"],
     volume: CLINK_VOLUME,
     onloaderror: (soundId, error) => {
       console.log("clink1 failed to load:", error);
     },
   }),
   new Howl({
-    src: ["/assets/sounds/chasingdragons-clink2.mp3"],
+    src: [BASE_URL + "assets/sounds/chasingdragons-clink2.mp3"],
     volume: CLINK_VOLUME,
     onloaderror: (soundId, error) => {
       console.log("clink2 failed to load:", error);
@@ -451,7 +455,7 @@ const clinkSounds = [
 
 // the sound of catching a scale
 const catchSound = new Howl({
-  src: ["/assets/sounds/chasingdragons-catch.mp3"],
+  src: [BASE_URL + "assets/sounds/chasingdragons-catch.mp3"],
   volume: CATCH_VOLUME,
   onloaderror: (soundId, error) => {
     console.log("catch sound failed to load:", error);
@@ -460,7 +464,7 @@ const catchSound = new Howl({
 
 // the sound of the dragon bumping a wall
 const bumpSound = new Howl({
-  src: ["/assets/sounds/chasingdragons-bump.mp3"],
+  src: [BASE_URL + "assets/sounds/chasingdragons-bump.mp3"],
   volume: BUMP_VOLUME,
   onloaderror: (soundId, error) => {
     console.log("bump sound failed to load:", error);
@@ -469,7 +473,7 @@ const bumpSound = new Howl({
 
 // the quiet background loop. loop: true makes it start over each time it ends
 const ambientSound = new Howl({
-  src: ["/assets/sounds/chasingdragons-ambient.mp3"],
+  src: [BASE_URL + "assets/sounds/chasingdragons-ambient.mp3"],
   volume: AMBIENT_VOLUME,
   loop: true,
   onloaderror: (soundId, error) => {
@@ -479,7 +483,7 @@ const ambientSound = new Howl({
 
 // the sound played when the game gives up waiting and the dragon leaves
 const resetSound = new Howl({
-  src: ["/assets/sounds/chasingdragons-reset.mp3"],
+  src: [BASE_URL + "assets/sounds/chasingdragons-reset.mp3"],
   volume: RESET_VOLUME,
   onloaderror: (soundId, error) => {
     console.log("reset sound failed to load:", error);
@@ -594,21 +598,23 @@ async function init() {
   // load the final body picture before building the rope. it is the mirrored copy,
   // so the neck is on the left (the head end, point 0) and the tail is on the right
   const texture = await Assets.load(
-    "/assets/images/chasingdragons-body-mirrored.png",
+    BASE_URL + "assets/images/chasingdragons-body-mirrored.png",
   );
 
   // load the jade scale picture once. every Scale shares this one texture
   const scaleTexture = await Assets.load(
-    "/assets/images/chasingdragons-scale-jade.png",
+    BASE_URL + "assets/images/chasingdragons-scale-jade.png",
   );
 
   // the head and net pictures load here too, with the others. Pixi starts drawing as soon
   // as the app is ready, so waiting for a picture after something is on stage would show
   // the game for a moment before the title screen is set up
   const headTexture = await Assets.load(
-    "/assets/images/chasingdragons-head.png",
+    BASE_URL + "assets/images/chasingdragons-head.png",
   );
-  const netTexture = await Assets.load("/assets/images/chasingdragons-net.png");
+  const netTexture = await Assets.load(
+    BASE_URL + "assets/images/chasingdragons-net.png",
+  );
 
   // the background pattern, shown in every phase. it is added to the stage first,
   // so it draws behind everything.
@@ -1458,6 +1464,9 @@ async function init() {
   // the button on the title screen, from index.html
   const beginButton = document.getElementById("begin-button");
 
+  // the small credit line at the bottom of the title screen, from index.html
+  const credits = document.getElementById("credits");
+
   // changes the phase and shows only what belongs to it. it lives inside init
   // because it needs the pictures made here
   function setGamePhase(newPhase) {
@@ -1470,6 +1479,7 @@ async function init() {
 
     // the title screen also shows the button and the falling scales
     beginButton.hidden = !isTitle;
+    credits.hidden = !isTitle;
     titleFallLayer.visible = isTitle;
 
     // the falling scales belong to the title screen only, so clear them once it ends
@@ -1921,14 +1931,6 @@ function buildSwingTimeline(net, checkCatches) {
 
     // runs on every frame the timeline is playing, and not at all while it is at rest
     onUpdate: () => {
-      const degrees = net.rotation * (180 / Math.PI);
-      console.log(
-        "net rotation",
-        degrees.toFixed(1),
-        "degrees, isSweeping:",
-        isSweeping,
-      );
-
       // the net can only catch during the fast sweep
       if (isSweeping) {
         checkCatches();

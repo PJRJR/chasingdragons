@@ -45,3 +45,22 @@ body.is-playing canvas {
   outline: 3px solid #fff;
   outline-offset: 4px;
 }
+
+/* the small credit line at the bottom of the title screen.
+   like the button, it never sets display, so the hidden attribute still hides it */
+#credits {
+  position: fixed;
+  bottom: 12px;
+  left: 0;
+  width: 100%;
+  text-align: center;
+  z-index: 1;
+
+  font-family: sans-serif;
+  font-size: 12px;
+  color: #fff;
+  opacity: 0.35; /* faint, so it does not pull the eye from the game */
+
+  /* clicks pass straight through the text to the page below */
+  pointer-events: none;
+}
