@@ -55,9 +55,12 @@ const WANDER_START_WOBBLE = 0.3;
 
 // the wandering dragon ripples gently from side to side, like a swimming eel.
 // the angle is how far the ripple turns it at most, in radians;
-// the speed is how fast the ripple swings, in radians per second
-const WANDER_WEAVE_ANGLE = 0.1;
-const WANDER_WEAVE_SPEED = 3;
+// the speed is how fast the ripple swings, in radians per second.
+// the ripple turns the heading at most ANGLE * SPEED radians per second, and that must
+// stay below the head's turn limit (speed divided by bodyThickness() * TURN_RADIUS_SHARE),
+// or the head cannot follow the wave and the body folds
+const WANDER_WEAVE_ANGLE = 0.35;
+const WANDER_WEAVE_SPEED = 1.9;
 
 // the tightest circle the head may turn on, as a multiple of the body's thickness on screen.
 // a bend tighter than the body is thick folds the rope mesh into a blocky twist
@@ -1609,7 +1612,17 @@ function wanderVelocity() {
 function addWeave(desired) {
   // sin swings smoothly between -1 and 1, so the turn swings between
   // -WANDER_WEAVE_ANGLE and +WANDER_WEAVE_ANGLE
-  const weave = Math.sin(weaveTime * WANDER_WEAVE_SPEED) * WANDER_WEAVE_ANGLE;
+  let weave = Math.sin(weaveTime * WANDER_WEAVE_SPEED) * WANDER_WEAVE_ANGLE;
+
+  // near a wall the wall steering decides the heading,
+  // so the ripple must not turn the head back toward the wall
+  const push = { x: 0, y: 0 };
+  addWallPush(push, headX, headY, 1);
+  const wallShare = Math.min(
+    1,
+    Math.sqrt(push.x * push.x + push.y * push.y) * 3,
+  );
+  weave = weave * (1 - wallShare);
 
   // the same speed, with the heading turned by the weave
   const speed = Math.sqrt(desired.x * desired.x + desired.y * desired.y);
