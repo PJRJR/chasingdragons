@@ -88,12 +88,9 @@ const FLEE_ENTER_DISTANCE = 220;
 // it is bigger than the enter distance on purpose, so the two switches are far apart
 const FLEE_EXIT_DISTANCE = 380;
 
-// closer than this, in pixels, the dragon flees at once and ignores the timers below
-const PANIC_DISTANCE = 110;
-
-// the head is never allowed closer to the middle of the hoop than this, in pixels.
-// it is smaller than PANIC_DISTANCE, so the dragon is already fleeing when it matters
-const SAFE_RADIUS = 90;
+// how many head widths the middle of the hoop must stay from the head's center.
+// safeRadius() turns this into pixels, because the head's size changes with the window
+const SAFE_HEAD_WIDTHS = 1;
 
 // the shortest time a flee may last, in seconds
 const MIN_FLEE_TIME = 0.8;
@@ -968,7 +965,7 @@ async function init() {
 
     const distance = netDistance();
 
-    if (distance < PANIC_DISTANCE) {
+    if (distance < panicDistance()) {
       // panic: the net is right on top of the dragon, so no timer is checked
       setDragonState("flee");
     } else if (
@@ -1055,6 +1052,30 @@ async function init() {
       return desired;
     }
 
+    // the push nearly cancelled the desired direction. this happens when the net is on
+    // one side and a wall on the other: fleeing says "go into the wall", the wall says
+    // "come back", and the head gets pinned between them. so slide sideways along the wall
+    if (length < 0.3) {
+      // an arrow at a right angle to the push, so it runs along the wall
+      let sideX = -push.y;
+      let sideY = push.x;
+
+      // pick the side that heads toward the middle of the window, not into a corner
+      const toMiddleX = window.innerWidth / 2 - headX;
+      const toMiddleY = window.innerHeight / 2 - headY;
+      if (sideX * toMiddleX + sideY * toMiddleY < 0) {
+        sideX = -sideX;
+        sideY = -sideY;
+      }
+
+      // back to length 1, then stretched to the original speed
+      const sideLength = Math.sqrt(sideX * sideX + sideY * sideY);
+      return {
+        x: (sideX / sideLength) * speed,
+        y: (sideY / sideLength) * speed,
+      };
+    }
+
     // keep the wander heading in step, so next frame's wander starts from the new direction
     if (dragonState === "wander") {
       wanderAngle = Math.atan2(directionY, directionX);
@@ -1068,7 +1089,7 @@ async function init() {
   }
 
   // the last word on where the head is: if it is closer to the middle of the hoop
-  // than SAFE_RADIUS, it is moved straight out until it is exactly SAFE_RADIUS away
+  // than safeRadius(), it is moved straight out until it is exactly safeRadius() away
   function keepHeadOutOfHoop() {
     const hoopPoint = hoopOnScreen();
 
@@ -1078,7 +1099,7 @@ async function init() {
     const distance = Math.sqrt(awayX * awayX + awayY * awayY);
 
     // far enough already, so there is nothing to do
-    if (distance >= SAFE_RADIUS) {
+    if (distance >= safeRadius()) {
       return;
     }
 
@@ -1092,14 +1113,14 @@ async function init() {
     }
 
     // put the head on the safe circle, straight out from the hoop
-    headX = hoopPoint.x + directionX * SAFE_RADIUS;
-    headY = hoopPoint.y + directionY * SAFE_RADIUS;
+    headX = hoopPoint.x + directionX * safeRadius();
+    headY = hoopPoint.y + directionY * safeRadius();
 
     // stop the head from driving back into the hoop next frame
     turnAwayFromHoop(directionX, directionY);
 
     // if that went too close to the left or right edge, clamp the head back inside,
-    // then move it up or down until it is SAFE_RADIUS from the hoop again
+    // then move it up or down until it is safeRadius() from the hoop again
     if (headX < WALL_PADDING || headX > window.innerWidth - WALL_PADDING) {
       clampHead();
 
@@ -1158,13 +1179,13 @@ async function init() {
   }
 
   // the head is on a wall line (WALL_PADDING inside an edge), and "gap" is how far
-  // the hoop is from that line. returns how far along the line the head must be to sit exactly SAFE_RADIUS
+  // the hoop is from that line. returns how far along the line the head must be to sit exactly safeRadius()
   // from the hoop. this is the Pythagorean theorem: the gap and the slide are the
-  // two short sides of a right triangle, and SAFE_RADIUS is the long side
+  // two short sides of a right triangle, and safeRadius() is the long side
   function slideDistance(gap) {
-    const slideSquared = SAFE_RADIUS * SAFE_RADIUS - gap * gap;
+    const slideSquared = safeRadius() * safeRadius() - gap * gap;
 
-    // the hoop is already more than SAFE_RADIUS from the wall line, so no slide is needed
+    // the hoop is already more than safeRadius() from the wall line, so no slide is needed
     if (slideSquared <= 0) {
       return 0;
     }
@@ -1331,12 +1352,12 @@ async function init() {
 
     // white: the middle of the hoop is never allowed inside this
     behaviorCircles
-      .circle(headX, headY, SAFE_RADIUS)
+      .circle(headX, headY, safeRadius())
       .stroke({ width: 1, color: 0xffffff });
 
     // red: panic
     behaviorCircles
-      .circle(headX, headY, PANIC_DISTANCE)
+      .circle(headX, headY, panicDistance())
       .stroke({ width: 1, color: 0xff3333 });
 
     // yellow: the net coming inside this starts a flee
@@ -1588,6 +1609,18 @@ function getWallPadding(texture, rope) {
 // WALL_PADDING is half the head's size, and the head is HEAD_SIZE_SHARE times the body's thickness
 function bodyThickness() {
   return (WALL_PADDING * 2) / HEAD_SIZE_SHARE;
+}
+
+// the head is never allowed closer to the middle of the hoop than this, in pixels.
+// WALL_PADDING * 2 is one head width, so it grows and shrinks with the head
+function safeRadius() {
+  return WALL_PADDING * 2 * SAFE_HEAD_WIDTHS;
+}
+
+// closer than this, in pixels, the dragon flees at once and ignores the flee timers.
+// it is a bit bigger than safeRadius(), so the dragon is already fleeing when it matters
+function panicDistance() {
+  return safeRadius() * 1.3;
 }
 
 // the lowest the head may go, in pixels. the floor covers the bottom FLOOR_THICKNESS
