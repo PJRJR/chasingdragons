@@ -53,19 +53,16 @@ const WANDER_TURN = 0.03;
 // so the dragon starts by swimming head first away from its own body
 const WANDER_START_WOBBLE = 0.3;
 
-// the most the head's heading may turn in one frame, in radians, in each state.
-// turning the heading (instead of blending velocities) means the head never stops or reverses
-const WANDER_HEAD_TURN = 0.025; // gentle curves while wandering
-const FLEE_HEAD_TURN = 0.06; // sharper turns while fleeing
+// the tightest circle the head may turn on, as a multiple of the body's thickness on screen.
+// a bend tighter than the body is thick folds the rope mesh into a blocky twist
+const TURN_RADIUS_SHARE = 1.5;
 
-// how far from a wall, in pixels, the head and body start being pushed away from it
-const WALL_LOOK_DISTANCE = 200;
+// how far from a wall the head and body start being pushed away from it,
+// as a multiple of the body's thickness, so the push grows with the dragon's size
+const WALL_LOOK_SHARE = 3;
 
 // how strong the wall push is compared to the desired direction (which has length 1)
 const WALL_PUSH = 2.5;
-
-// while a wall push is active, the head can turn at least this tightly: a circle of this radius, in pixels
-const WALL_TURN_RADIUS = 100;
 
 // how fast the dragon flees, in pixels per frame
 const FLEE_SPEED = 7;
@@ -309,10 +306,6 @@ let headVy = 0;
 // the direction the dragon wants to wander in, in radians. Math.PI points left, the way
 // the head faces at the start; the random part is -WANDER_START_WOBBLE to +WANDER_START_WOBBLE
 let wanderAngle = Math.PI + (Math.random() * 2 - 1) * WANDER_START_WOBBLE;
-
-// true on frames when steerAwayFromWalls is pushing the dragon away from a wall,
-// so moveHead knows to allow tighter turns
-let isWallPushActive = false;
 
 // what the dragon is doing right now: either "wander" or "flee"
 let dragonState = "wander";
@@ -1018,7 +1011,6 @@ async function init() {
   function steerAwayFromWalls(desired) {
     const speed = Math.sqrt(desired.x * desired.x + desired.y * desired.y);
     if (speed === 0) {
-      isWallPushActive = false;
       return desired;
     }
 
@@ -1033,8 +1025,7 @@ async function init() {
     addWallPush(push, middle.x * rope.scale.x, middle.y * rope.scale.y, 0.3);
     addWallPush(push, tail.x * rope.scale.x, tail.y * rope.scale.y, 0.15);
 
-    isWallPushActive = push.x !== 0 || push.y !== 0;
-    if (!isWallPushActive) {
+    if (push.x === 0 && push.y === 0) {
       return desired;
     }
 
@@ -1491,6 +1482,12 @@ function getWallPadding(texture, rope) {
   return (bodyThickness * HEAD_SIZE_SHARE) / 2;
 }
 
+// returns the body's thickness on screen, in pixels.
+// WALL_PADDING is half the head's size, and the head is HEAD_SIZE_SHARE times the body's thickness
+function bodyThickness() {
+  return (WALL_PADDING * 2) / HEAD_SIZE_SHARE;
+}
+
 // the lowest the head may go, in pixels. the floor covers the bottom FLOOR_THICKNESS
 // pixels, so the head stops WALL_PADDING above the floor's top instead of the window's bottom
 function lowestHeadY() {
@@ -1498,15 +1495,16 @@ function lowestHeadY() {
 }
 
 // returns how hard a wall pushes a point that is "distance" pixels from it:
-// 0 at WALL_LOOK_DISTANCE or farther, growing to 1 at the wall (and past it)
+// 0 at lookDistance or farther, growing to 1 at the wall (and past it)
 function wallPushStrength(distance) {
-  if (distance >= WALL_LOOK_DISTANCE) {
+  const lookDistance = bodyThickness() * WALL_LOOK_SHARE;
+  if (distance >= lookDistance) {
     return 0;
   }
   if (distance <= 0) {
     return 1;
   }
-  return (WALL_LOOK_DISTANCE - distance) / WALL_LOOK_DISTANCE;
+  return (lookDistance - distance) / lookDistance;
 }
 
 // adds one point's push away from all four walls to "push", scaled by weight.
@@ -1621,21 +1619,9 @@ function moveHead(desired, deltaTime) {
     // the head is almost still, so its own heading means nothing: use the wanted one
     heading = wantedHeading;
   } else {
-    // the most the heading may turn this frame depends on the state
-    let maxTurn = WANDER_HEAD_TURN;
-    if (dragonState === "flee") {
-      maxTurn = FLEE_HEAD_TURN;
-    }
-
-    // near a wall, allow at least a turn around a circle of WALL_TURN_RADIUS.
-    // moving "speed" pixels along a circle of radius r turns by speed / r radians,
-    // so a fast flee gets a bigger turn and can still swing away in time
-    if (isWallPushActive) {
-      const wallTurn = currentSpeed / WALL_TURN_RADIUS;
-      if (maxTurn < wallTurn) {
-        maxTurn = wallTurn;
-      }
-    }
+    // moving "speed" pixels around a circle of radius r turns by speed / r radians,
+    // so fast and slow turns follow the same circle, never tighter than the body can bend
+    let maxTurn = currentSpeed / (bodyThickness() * TURN_RADIUS_SHARE);
     maxTurn = maxTurn * deltaTime;
 
     // the short way around, between -PI and PI.
