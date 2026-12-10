@@ -1116,9 +1116,6 @@ async function init() {
     headX = hoopPoint.x + directionX * safeRadius();
     headY = hoopPoint.y + directionY * safeRadius();
 
-    // stop the head from driving back into the hoop next frame
-    turnAwayFromHoop(directionX, directionY);
-
     // if that went too close to the left or right edge, clamp the head back inside,
     // then move it up or down until it is safeRadius() from the hoop again
     if (headX < WALL_PADDING || headX > window.innerWidth - WALL_PADDING) {
@@ -1144,38 +1141,6 @@ async function init() {
         headX = hoopPoint.x - slide;
       }
     }
-  }
-
-  // the head was just pushed out of the hoop, but its velocity may still point in,
-  // which makes it keep driving in and get shoved back (it looks like moving backward).
-  // this removes the into-the-hoop part so the head slides along the circle instead.
-  // directionX, directionY is the length 1 arrow from the hoop to the head
-  function turnAwayFromHoop(directionX, directionY) {
-    // the dot product says how much of the velocity points away from the hoop.
-    // below 0 means it points toward the hoop
-    const dot = headVx * directionX + headVy * directionY;
-    if (dot >= 0) {
-      return;
-    }
-
-    // remember the speed, so the head does not slow down
-    const speed = Math.sqrt(headVx * headVx + headVy * headVy);
-
-    // take away the toward-the-hoop part, leaving only the part along the circle
-    let alongX = headVx - dot * directionX;
-    let alongY = headVy - dot * directionY;
-    let alongLength = Math.sqrt(alongX * alongX + alongY * alongY);
-
-    // dead head-on there is nothing left, so pick the sideways arrow
-    if (alongLength === 0) {
-      alongX = -directionY;
-      alongY = directionX;
-      alongLength = 1;
-    }
-
-    // back to length 1, then stretched to the original speed
-    headVx = (alongX / alongLength) * speed;
-    headVy = (alongY / alongLength) * speed;
   }
 
   // the head is on a wall line (WALL_PADDING inside an edge), and "gap" is how far
