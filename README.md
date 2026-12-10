@@ -4,7 +4,7 @@ By PJ Rodriguez, for MM 621.
 
 Play it here: https://chasingdragons.netlify.app/
 
-Chasing Dragons is a desktop-only interactive art game. The cursor is a butterfly net. A hand-drawn dragon always flees and can never be caught. The scales it sheds can be caught for points.
+Chasing Dragons is a desktop-only interactive art game. The cursor is a butterfly/jellyfishing net. A hand-drawn dragon always flees and can never be caught. The scales it sheds can be caught for points.
 
 ## How to play
 
@@ -37,11 +37,11 @@ Then open the local address that Vite prints in the terminal. To make a producti
 
 Chasing Dragons is a desktop browser game in which you chase a hand-drawn dragon with a butterfly net. You can never catch it. You can only catch the jade scales it sheds along the way.
 
-The title reworks the phrase "chasing the dragon," which comes from opium use and describes pursuing a high that stays out of reach. I read it in two ways. It can be the rat race of money, status, validation and fame, where we try to fill a void with things that never fill it. It can also be a mindset of growth, where the point is the journey and not the destination. The scales stand for the lessons and experiences gathered during the chase. I still do not know what my dragon is, and each player is free to decide what theirs might be.
+The title reworks the phrase "chasing the dragon," which historically comes from opium use and describes pursuing a "perfect" high that stays out of reach. I interpret and alter the main takeaway in two ways: it can be the rat race of money, status, validation and fame, where we try to fill a void with things that never fill it. It can also be a mindset of perpetual growth, where the point is the journey and not the destination, the scales standing for the lessons and experiences gathered during the chase. I still do not know what my dragon is, and each player is free to decide what theirs might be.
 
 ## Prior Art
 
-The project grows out of my art brand, ¡Chasing Dragons!, where the dragon head is a recurring character and my unofficial logo. I have loved drawing dragons since childhood, and I found the story around them later. There are pictures of me as a small child in dinosaur costumes and drawing dinosaurs, which may be where it began. When I returned to art in college around 2013, an interest in Japanese culture and tattooing led me back to dragons. Drawing row after row of scales relaxed me, and I started adding them everywhere. This project is my first step toward animating that art and making it interactive.
+This project builds on my art brand, ¡Chasing Dragons!, whose dragon head is my recurring character and unofficial logo. The drawing style draws on my interest in Japanese tattoo art, especially its flowing bodies and layered scales.
 
 The Nature of Code by Daniel Shiffman was a background reference for steering behavior, and no code was taken from it.
 
@@ -53,7 +53,7 @@ The game is built with Vite and plain JavaScript. It uses PixiJS v8 for drawing,
 
 - The dragon's body is a PixiJS MeshRope that bends the body drawing along a chain of points that follow the head. A separate head picture is drawn on top. The body also ripples from side to side like a swimming eel.
 - The dragon has two states, "wander" and "flee". While wandering, its heading drifts by a small random amount each frame. When the net comes close, it switches to fleeing and steers away from the net. It turns in wide curves so the body does not fold, and it steers away from the walls early.
-- The dragon keeps a safe distance from the hoop and moves faster than the hoop while fleeing, which is why it can never be caught.
+- The dragon keeps a safe distance from the net's hoop and moves faster than the hoop while fleeing, which is why it can never be caught.
 - When the dragon bumps a wall, GSAP squashes the body briefly and then lets it spring back.
 - The shed scales are Matter.js bodies. They fall, land on the floor, rest, fade and are removed.
 - The net is a sprite that follows the mouse. A click plays a GSAP swing timeline, and only the fast sweep part of the swing can catch scales. The catch zone is a tilted oval that matches the hoop in the net drawing.
@@ -67,17 +67,17 @@ The project was built in small numbered stages. Each stage was tested before the
 These findings come from my own playtesting during development.
 
 - The dragon felt alive only when it turned in wide, smooth curves. Turns tighter than the body's thickness folded the drawing over itself.
-- A cap on top speed made the movement calmer but less satisfying, so I removed it.
-- A ripple added to the head's path was too faint to see. A ripple added to the body worked much better.
+- A cap on top speed (both dragon & net cursor) made the movement calmer but less satisfying, so I removed it.
+- A ripple effect added to the head's path was too faint to see. A ripple added to the body worked much better.
 - Rare edge cases could still leave the dragon stuck or twisted. They reminded me of LetsGameItOut, a YouTube channel that stress tests games until they break in funny ways.
 
 ## Discussion
 
 The central idea works through behavior alone, because the dragon keeps its distance while the scales give the player a reason to keep going. My own drawings make it feel like a character and not a demonstration.
 
-Next, I would like to add a moving jaw, pupils that follow the net, small limbs, a stronger ripple and the rare golden scale from my proposal. The floor and net should also resize with the window.
+Next, I would like to add a moving jaw, pupils that follow the net, small limbs, a stronger ripple and the rare golden scale (that results in extra points).
 
-Working with AI taught me that a fix is only as good as my description of the problem. I learned to describe motion precisely, share screen recordings, test one change at a time and undo what did not feel right.
+Working with AI taught me that a fix is only as good as my description of the problem. I learned to describe motion precisely, make use of screen recordings and supporting callout images, test one change at a time and undo what did not feel right.
 
 ## Credits
 
@@ -96,9 +96,7 @@ Working with AI taught me that a fix is only as good as my description of the pr
 
 ## AI use
 
-I used Claude chat for planning and troubleshooting, and I used Claude Code for editing the code. The concept, drawings, tuning and testing are mine.
-
-Claude suggested adding the hoop marker as a child of the net sprite. PixiJS v8 deprecates adding children to a sprite, and the current code still adds the hoop marker this way.
+I used Claude chat for planning and troubleshooting, and I used Claude Code for developing and editing the code. The concept, drawings, tuning and testing are mine. Claude also used for final draft copy refinement, including this README.
 
 ### AI-use log
 
